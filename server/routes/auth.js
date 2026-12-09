@@ -8,14 +8,19 @@ const router = express.Router()
 // POST /api/auth/login
 router.post('/login', async (req, res) => {
   try {
-    const { email, password } = req.body
+    const { email, phone, password, pin } = req.body
+    const secret = password || pin
 
-    if (!email || !password) {
-      return res.status(400).json({ message: 'Email and password are required.' })
+    if ((!email && !phone) || !secret) {
+      return res.status(400).json({ message: 'Email or phone and password/PIN are required.' })
     }
 
+    const where = email
+      ? { email: email.toLowerCase().trim() }
+      : { phone: phone.trim() }
+
     const user = await User.findOne({
-      where: { email: email.toLowerCase().trim() },
+      where,
       include: {
         model: Group,
         as: 'group',
@@ -31,7 +36,7 @@ router.post('/login', async (req, res) => {
       return res.status(403).json({ message: 'Your account is deactivated.' })
     }
 
-    const isMatch = await user.validatePassword(password)
+    const isMatch = await user.validatePassword(secret)
     if (!isMatch) {
       return res.status(401).json({ message: 'Invalid credentials.' })
     }

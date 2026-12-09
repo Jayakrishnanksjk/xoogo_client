@@ -25,7 +25,7 @@ const ScheduleRoute = sequelize.define('ScheduleRoute', {
 }, {
   timestamps: true,
   underscored: true,
-  tableName: 'schedule_routes',
+  tableName: 'trip_routes',
 })
 
 export default ScheduleRoute

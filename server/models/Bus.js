@@ -62,6 +62,16 @@ const Bus = sequelize.define('Bus', {
     unique: true,
     field: 'bus_id',
   },
+  managedBy: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    field: 'managed_by',
+  },
+  displayName: {
+    type: DataTypes.STRING,
+    allowNull: true,
+    field: 'display_name',
+  },
 }, {
   timestamps: true,
   underscored: true,

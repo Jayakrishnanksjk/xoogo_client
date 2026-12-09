@@ -16,6 +16,9 @@ import RouteStop from './RouteStop.js'
 import State from './State.js'
 import District from './District.js'
 import Region from './Region.js'
+import Ticket from './Ticket.js'
+import Expense from './Expense.js'
+import ShiftSummary from './ShiftSummary.js'
 
 // Setup associations
 Group.hasMany(User, {
@@ -109,6 +112,25 @@ Schedule.belongsToMany(Bus, { through: BusSchedule, foreignKey: 'schedule_id', o
 Bus.hasMany(BusApiKey, { foreignKey: 'bus_id', as: 'apiKeys', onDelete: 'CASCADE' })
 BusApiKey.belongsTo(Bus, { foreignKey: 'bus_id', as: 'bus' })
 
+// Mobile Operations Associations
+Bus.belongsTo(User, { foreignKey: 'managed_by', as: 'manager', onDelete: 'SET NULL' })
+
+Schedule.hasMany(Ticket, { foreignKey: 'trip_id', as: 'tickets', onDelete: 'CASCADE' })
+Ticket.belongsTo(Schedule, { foreignKey: 'trip_id', as: 'trip' })
+Ticket.belongsTo(Bus, { foreignKey: 'bus_id', as: 'bus' })
+Ticket.belongsTo(Stop, { foreignKey: 'from_stop_id', as: 'fromStop' })
+Ticket.belongsTo(Stop, { foreignKey: 'to_stop_id', as: 'toStop' })
+Ticket.belongsTo(User, { foreignKey: 'issued_by', as: 'issuer', onDelete: 'SET NULL' })
+
+Bus.hasMany(Expense, { foreignKey: 'bus_id', as: 'expenses', onDelete: 'CASCADE' })
+Expense.belongsTo(Bus, { foreignKey: 'bus_id', as: 'bus' })
+Expense.belongsTo(Schedule, { foreignKey: 'trip_id', as: 'trip', onDelete: 'SET NULL' })
+Expense.belongsTo(User, { foreignKey: 'recorded_by', as: 'recorder', onDelete: 'SET NULL' })
+
+Bus.hasMany(ShiftSummary, { foreignKey: 'bus_id', as: 'shiftSummaries', onDelete: 'CASCADE' })
+ShiftSummary.belongsTo(Bus, { foreignKey: 'bus_id', as: 'bus' })
+ShiftSummary.belongsTo(User, { foreignKey: 'conductor_id', as: 'conductor', onDelete: 'SET NULL' })
+
 export {
   sequelize,
   User,
@@ -128,4 +150,8 @@ export {
   State,
   District,
   Region,
+  Schedule as Trip,
+  Ticket,
+  Expense,
+  ShiftSummary,
 }

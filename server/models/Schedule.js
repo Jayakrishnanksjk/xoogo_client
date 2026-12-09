@@ -28,6 +28,7 @@ const Schedule = sequelize.define('Schedule', {
     allowNull: true,
   }
 }, {
+  tableName: 'trips',
   timestamps: true,
   underscored: true,
 })

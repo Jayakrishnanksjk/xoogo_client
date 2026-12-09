@@ -16,6 +16,11 @@ import apiKeyRoutes from './routes/api-keys.js'
 import publicRoutes from './routes/public.js'
 import stopRoutes from './routes/stops.js'
 import masterDataRoutes from './routes/masterData.js'
+import tripRoutes from './routes/trips.js'
+import ticketRoutes from './routes/tickets.js'
+import expenseRoutes from './routes/expenses.js'
+import shiftRoutes from './routes/shifts.js'
+import reportRoutes from './routes/reports.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -67,6 +72,11 @@ app.use('/api/settings', settingsRoutes)
 app.use('/api', transitRoutes)
 app.use('/api/api-keys', apiKeyRoutes)
 app.use('/api/public', publicRoutes)
+app.use('/api/trips', tripRoutes)
+app.use('/api/tickets', ticketRoutes)
+app.use('/api/expenses', expenseRoutes)
+app.use('/api/shifts', shiftRoutes)
+app.use('/api/reports', reportRoutes)
 
 // Health Check Endpoint
 app.get('/api/health', (req, res) => {

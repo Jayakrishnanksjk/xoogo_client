@@ -20,7 +20,7 @@ const BusSchedule = sequelize.define('BusSchedule', {
 }, {
   timestamps: true,
   underscored: true,
-  tableName: 'bus_schedules',
+  tableName: 'bus_trips',
 })
 
 export default BusSchedule
