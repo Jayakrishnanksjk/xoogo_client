@@ -6,6 +6,8 @@ import { fileURLToPath } from 'url'
 import { authenticate, requireRole } from '../middleware/auth.js'
 import BrandSetting from '../models/BrandSetting.js'
 
+const router = Router()
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const uploadsDir = path.resolve(__dirname, '../uploads')
 
