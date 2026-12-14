@@ -107,3 +107,9 @@ export const shiftsApi = {
   summary: (params) => api.get('/shifts/summary', { params }),
   close: (data) => api.post('/shifts/close', data),
 }
+
+// ── Bus owners (superadmin) ──────────────────────────────
+export const ownersApi = {
+  list: () => api.get('/owners'),
+  get: (id, params) => api.get(`/owners/${id}`, { params }),
+}

@@ -62,6 +62,13 @@ router.post('/:id/end', authenticate, async (req, res) => {
 // GET /api/trips/live
 router.get('/live', authenticate, async (req, res) => {
   try {
+    // `Trip` is currently the unified schedules table, which has no live-run
+    // columns (bus_id, started_at, driver/conductor). Until a trip-runs table
+    // exists, report "no live trips" instead of crashing with a 500.
+    if (!Trip.rawAttributes.busId || !Trip.rawAttributes.startedAt) {
+      return res.json({ trips: [], liveTracking: false })
+    }
+
     const where = { status: 'live' }
     if (req.query.busId) where.busId = req.query.busId
 

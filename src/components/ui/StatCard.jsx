@@ -9,7 +9,7 @@ function useCountUp(target, duration = 1.2, inView = true) {
 
   useEffect(() => {
     if (!inView) return
-    const num = parseFloat(String(target).replace(/[^0-9.]/g, '')) || 0
+    const num = Number(target) || 0
     const controls = animate(count, num, {
       duration,
       ease: [0.16, 1, 0.3, 1],
@@ -20,32 +20,34 @@ function useCountUp(target, duration = 1.2, inView = true) {
   return count
 }
 
-// Format display value preserving non-numeric suffixes
-function formatValue(rawValue, motionVal) {
-  // If the value is purely numeric-ish, animate it; else show raw
-  const num = parseFloat(String(rawValue).replace(/[^0-9.]/g, ''))
-  const suffix = String(rawValue).replace(/[0-9.,]/g, '')
-  return { num, suffix, isNumeric: !isNaN(num) }
+// Split a display value like "₹4,280.50", "98%" or "12" into
+// prefix / number / suffix so only the number animates.
+function formatValue(rawValue) {
+  const str = String(rawValue ?? '')
+  const m = str.match(/^([^0-9-]*)(-?[0-9][0-9,]*(?:\.[0-9]+)?)(.*)$/)
+  if (!m) return { isNumeric: false }
+  const numStr = m[2].replace(/,/g, '')
+  const decimals = numStr.includes('.') ? numStr.split('.')[1].length : 0
+  return { isNumeric: true, prefix: m[1], num: parseFloat(numStr), suffix: m[3], decimals }
 }
 
 function AnimatedNumber({ value }) {
   const ref = useRef(null)
   const inView = useInView(ref, { once: true })
-  const { num, suffix, isNumeric } = formatValue(value)
-  const count = useCountUp(num, 1.2, inView && isNumeric)
+  const { num, prefix, suffix, decimals, isNumeric } = formatValue(value)
+  const count = useCountUp(num || 0, 1.2, inView && isNumeric)
   const display = useTransform(count, (v) =>
     isNumeric
-      ? `${Math.round(v).toLocaleString()}${suffix}`
+      ? `${prefix}${v.toLocaleString('en-IN', {
+          minimumFractionDigits: decimals,
+          maximumFractionDigits: decimals,
+        })}${suffix}`
       : value
   )
 
   return (
     <motion.span ref={ref} style={isNumeric ? { fontVariantNumeric: 'tabular-nums' } : {}}>
-      {isNumeric ? (
-        <motion.span>{display}</motion.span>
-      ) : (
-        value
-      )}
+      {isNumeric ? <motion.span>{display}</motion.span> : value}
     </motion.span>
   )
 }

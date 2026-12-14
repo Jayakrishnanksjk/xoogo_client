@@ -10,6 +10,7 @@ import GroupScreensPage from '@/pages/fleet/GroupScreensPage'
 import RoutesPage from '@/pages/routes/RoutesPage'
 import AddRoutePage from '@/pages/routes/AddRoutePage'
 import UsersPage from '@/pages/users/UsersPage'
+import OwnerDetailsPage from '@/pages/users/OwnerDetailsPage'
 import AddGroupPage from '@/pages/fleet/AddGroupPage'
 import AddBusScreenPage from '@/pages/fleet/AddBusScreenPage'
 import BusesPage from '@/pages/fleet/BusesPage'
@@ -51,6 +52,7 @@ export default function App() {
               <Route path="/routes/add" element={<AddRoutePage />} />
               <Route path="/routes/edit/:id" element={<AddRoutePage />} />
               <Route path="/users" element={<UsersPage />} />
+              <Route path="/users/owners/:ownerId" element={<OwnerDetailsPage />} />
               <Route path="/settings/branding" element={<BrandingSettingsPage />} />
               <Route path="/settings/integrations" element={<IntegrationsPage />} />
               <Route path="/settings/master-data" element={<MasterDataPage />} />

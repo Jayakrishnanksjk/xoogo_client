@@ -1,6 +1,6 @@
 import express from 'express'
 import { Op } from 'sequelize'
-import { Bus, Group, Route, Schedule, BusSchedule } from '../models/index.js'
+import { Bus, Group, Route, Schedule, BusSchedule, User } from '../models/index.js'
 import { authenticate } from '../middleware/auth.js'
 
 function generateBusId(regNumber) {
@@ -12,6 +12,9 @@ function generateBusId(regNumber) {
   }
   return (hash >>> 0).toString(36).toUpperCase().padStart(6, '0').slice(0, 6)
 }
+
+// Safe, non-sensitive user fields for staff listings
+const STAFF_ATTRS = ['id', 'full_name', 'email', 'phone', 'role', 'status']
 
 const router = express.Router()
 
@@ -132,7 +135,8 @@ router.get('/:id', async (req, res) => {
       include: [
         { model: Group, as: 'group', attributes: ['id', 'name'] },
         { model: Route, as: 'route', attributes: ['id', 'name'] },
-        { model: Schedule, as: 'schedules', attributes: ['id', 'name'], through: { attributes: [] } }
+        { model: Schedule, as: 'schedules', attributes: ['id', 'name', 'startTime', 'endTime', 'status'], through: { attributes: [] } },
+        { model: User, as: 'manager', attributes: STAFF_ATTRS },
       ]
     })
     if (!bus) {
@@ -143,7 +147,22 @@ router.get('/:id', async (req, res) => {
       return res.status(403).json({ message: 'Access denied. You do not have permission to view this bus.' })
     }
 
-    res.json(bus)
+    // Drivers / conductors / managers belonging to the bus's group.
+    // (No per-bus staff assignment exists yet, so this is group-level.)
+    let staff = []
+    if (bus.groupId) {
+      try {
+        staff = await User.findAll({
+          where: { group_id: bus.groupId, role: { [Op.in]: ['manager', 'driver', 'conductor'] } },
+          attributes: STAFF_ATTRS,
+          order: [['role', 'ASC'], ['full_name', 'ASC']],
+        })
+      } catch (staffErr) {
+        console.error('Get bus staff error:', staffErr)
+      }
+    }
+
+    res.json({ ...bus.toJSON(), staff })
   } catch (error) {
     console.error('Get bus error:', error)
     res.status(500).json({ message: 'Internal server error.' })

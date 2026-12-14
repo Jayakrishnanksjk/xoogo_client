@@ -21,6 +21,7 @@ import ticketRoutes from './routes/tickets.js'
 import expenseRoutes from './routes/expenses.js'
 import shiftRoutes from './routes/shifts.js'
 import reportRoutes from './routes/reports.js'
+import ownerRoutes from './routes/owners.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -77,6 +78,7 @@ app.use('/api/tickets', ticketRoutes)
 app.use('/api/expenses', expenseRoutes)
 app.use('/api/shifts', shiftRoutes)
 app.use('/api/reports', reportRoutes)
+app.use('/api/owners', ownerRoutes)
 
 // Health Check Endpoint
 app.get('/api/health', (req, res) => {

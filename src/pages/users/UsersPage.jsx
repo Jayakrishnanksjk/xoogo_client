@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react'
+import { useNavigate } from 'react-router-dom'
 import AppLayout from '@/components/layout/AppLayout'
 import { Badge, StatCard, SlidePanel, Stepper, Button, Input, Select, ConfirmDialog } from '@/components/ui'
-import { Users, Shield, Building2, UserCog, Plus, Trash2, Check, Pencil } from 'lucide-react'
+import { Users, Shield, Building2, UserCog, Plus, Trash2, Check, Pencil, ChevronRight } from 'lucide-react'
 import { useForm } from 'react-hook-form'
 import { usersApi, groupsApi } from '@/api'
 import { toast } from 'sonner'
@@ -364,6 +365,7 @@ const ROLE_FILTERS = [
 ]
 
 export default function UsersPage() {
+  const navigate = useNavigate()
   const [users, setUsers] = useState([])
   const [loading, setLoading] = useState(true)
   const [showAdd, setShowAdd] = useState(false)
@@ -495,12 +497,22 @@ export default function UsersPage() {
                 {displayedUsers.map(u => (
                   <tr key={u.id} className="border-b border-slate-50 hover:bg-slate-50/50 transition-colors">
                     <td className="py-3 pr-4">
-                      <div className="flex items-center gap-3">
+                      <div
+                        className={clsx('flex items-center gap-3', u.role === 'partner' && 'cursor-pointer group')}
+                        onClick={u.role === 'partner' ? () => navigate(`/users/owners/${u.id}`) : undefined}
+                        role={u.role === 'partner' ? 'link' : undefined}
+                        title={u.role === 'partner' ? 'View owner’s fleet and staff' : undefined}
+                      >
                         <div className="w-8 h-8 rounded-full bg-brand flex items-center justify-center text-xs font-semibold text-white shrink-0">
                           {u.full_name ? u.full_name.charAt(0).toUpperCase() : 'U'}
                         </div>
                         <div>
-                          <p className="text-sm font-medium text-slate-900">{u.full_name}</p>
+                          <p className={clsx('text-sm font-medium text-slate-900', u.role === 'partner' && 'group-hover:text-brand')}>
+                            {u.full_name}
+                            {u.role === 'partner' && (
+                              <ChevronRight size={13} className="inline ml-0.5 -mt-0.5 text-slate-300 group-hover:text-brand" />
+                            )}
+                          </p>
                           <p className="text-xs text-slate-400">{u.email}</p>
                         </div>
                       </div>
