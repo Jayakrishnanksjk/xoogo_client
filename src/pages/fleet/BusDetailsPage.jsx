@@ -1,0 +1,331 @@
+import { useState, useEffect, useCallback } from 'react'
+import { useParams, useNavigate } from 'react-router-dom'
+import AppLayout from '@/components/layout/AppLayout'
+import { busesApi, tripsApi, ticketsApi, expensesApi, shiftsApi } from '@/api'
+import { Button, Tabs, EmptyState } from '@/components/ui'
+import { ArrowLeft, Bus, IndianRupee, Ticket, Receipt, Wallet, Calendar, RefreshCw } from 'lucide-react'
+import { toast } from 'sonner'
+
+export default function BusDetailsPage() {
+  const { busId } = useParams()
+  const navigate = useNavigate()
+  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [activeTab, setActiveTab] = useState('trips')
+  const [loading, setLoading] = useState(true)
+
+  const [bus, setBus] = useState(null)
+  const [liveTrips, setLiveTrips] = useState([])
+  const [tickets, setTickets] = useState([])
+  const [expenses, setExpenses] = useState([])
+  const [summary, setSummary] = useState(null)
+
+  const fetchData = useCallback(async () => {
+    setLoading(true)
+    try {
+      const [busRes, tripsRes, ticketsRes, expensesRes, summaryRes] = await Promise.allSettled([
+        busesApi.get(busId),
+        tripsApi.live({ busId }),
+        ticketsApi.list({ busId }),
+        expensesApi.list({ busId, date }),
+        shiftsApi.summary({ busId, date }),
+      ])
+
+      if (busRes.status === 'fulfilled') {
+        setBus(busRes.value.data.bus || busRes.value.data)
+      }
+      if (tripsRes.status === 'fulfilled') {
+        setLiveTrips(tripsRes.value.data.trips || [])
+      }
+      if (ticketsRes.status === 'fulfilled') {
+        setTickets(ticketsRes.value.data.tickets || [])
+      }
+      if (expensesRes.status === 'fulfilled') {
+        setExpenses(expensesRes.value.data.expenses || [])
+      }
+      if (summaryRes.status === 'fulfilled') {
+        setSummary(summaryRes.value.data)
+      }
+    } catch {
+      toast.error('Failed to load bus details')
+    } finally {
+      setLoading(false)
+    }
+  }, [busId, date])
+
+  useEffect(() => {
+    fetchData()
+  }, [fetchData])
+
+  const formatCurrency = (val) => `₹${(Number(val) || 0).toFixed(2)}`
+
+  return (
+    <AppLayout
+      title={bus ? `${bus.regNumber}${bus.displayName ? ` — ${bus.displayName}` : ''}` : 'Bus Details'}
+      subtitle="Trips, ticketing, and financial overview"
+    >
+      <div className="space-y-6">
+        {/* Top Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <Button variant="outline" size="sm" onClick={() => navigate(-1)} className="gap-1.5">
+            <ArrowLeft size={14} />
+            Back
+          </Button>
+
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs">
+              <Calendar size={14} className="text-slate-400" />
+              <input
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="outline-none text-slate-700 bg-transparent"
+              />
+            </div>
+            <Button variant="outline" size="sm" onClick={fetchData} disabled={loading} className="gap-1.5">
+              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+              Refresh
+            </Button>
+          </div>
+        </div>
+
+        {/* Bus Info Banner */}
+        {bus && (
+          <div className="bg-white border border-slate-100 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4 shadow-card">
+            <div className="flex items-center gap-4">
+              <div className="w-11 h-11 rounded-xl bg-blue-50 text-brand flex items-center justify-center">
+                <Bus size={22} />
+              </div>
+              <div>
+                <div className="flex items-center gap-2.5">
+                  <h2 className="text-base font-bold text-slate-900">{bus.regNumber}</h2>
+                  {bus.displayName && (
+                    <span className="text-xs text-slate-500 font-medium">({bus.displayName})</span>
+                  )}
+                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                    bus.status === 'online'
+                      ? 'bg-green-50 text-green-700 border border-green-200'
+                      : 'bg-slate-100 text-slate-600 border border-slate-200'
+                  }`}>
+                    <span className={`w-1.5 h-1.5 rounded-full ${bus.status === 'online' ? 'bg-green-500' : 'bg-slate-400'}`} />
+                    {bus.status === 'online' ? 'Online' : 'Offline'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Bus ID: <span className="font-mono font-semibold text-slate-700">{bus.busId || '—'}</span>
+                  {' · '}Type: <span className="capitalize">{bus.busType}</span>
+                  {' · '}Contact: {bus.contactName} ({bus.contactNumber})
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Finance Summary Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-card">
+            <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+              <span>Total Collection</span>
+              <IndianRupee size={14} className="text-emerald-600" />
+            </div>
+            <p className="text-xl font-bold text-slate-900">{formatCurrency(summary?.totalCollection)}</p>
+            <p className="text-[11px] text-slate-400 mt-1">{summary?.ticketsIssued || 0} tickets issued</p>
+          </div>
+
+          <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-card">
+            <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+              <span>UPI Collection</span>
+              <Wallet size={14} className="text-blue-600" />
+            </div>
+            <p className="text-xl font-bold text-slate-900">{formatCurrency(summary?.upiTotal)}</p>
+            <p className="text-[11px] text-slate-400 mt-1">Digital payments</p>
+          </div>
+
+          <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-card">
+            <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+              <span>Cash Collection</span>
+              <IndianRupee size={14} className="text-amber-600" />
+            </div>
+            <p className="text-xl font-bold text-slate-900">{formatCurrency(summary?.cashTotal)}</p>
+            <p className="text-[11px] text-slate-400 mt-1">Cash in hand</p>
+          </div>
+
+          <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-card">
+            <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+              <span>Total Expenses</span>
+              <Receipt size={14} className="text-red-500" />
+            </div>
+            <p className="text-xl font-bold text-red-600">{formatCurrency(summary?.totalExpenses)}</p>
+            <p className="text-[11px] text-slate-400 mt-1">{expenses.length} entries on {date}</p>
+          </div>
+
+          <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-card">
+            <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+              <span>Net Cash Handover</span>
+              <Ticket size={14} className="text-indigo-600" />
+            </div>
+            <p className="text-xl font-bold text-indigo-700">{formatCurrency(summary?.netCashHandover)}</p>
+            <p className="text-[11px] text-slate-400 mt-1">
+              Shift: <span className="capitalize font-medium">{summary?.shift?.status || 'open'}</span>
+            </p>
+          </div>
+        </div>
+
+        {/* Tabs */}
+        <Tabs
+          tabs={[
+            { id: 'trips', label: `Trips & Tickets (${tickets.length})` },
+            { id: 'expenses', label: `Expenses (${expenses.length})` },
+          ]}
+          activeTab={activeTab}
+          onChange={setActiveTab}
+        />
+
+        {activeTab === 'trips' && (
+          <div className="space-y-6">
+            {/* Live Trips */}
+            <div className="bg-white border border-slate-100 rounded-xl overflow-hidden shadow-card">
+              <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900">Live Trips ({liveTrips.length})</h3>
+              </div>
+              {liveTrips.length === 0 ? (
+                <div className="p-8">
+                  <EmptyState
+                    icon={Bus}
+                    title="No live trips"
+                    description="There are currently no active live trips for this bus."
+                  />
+                </div>
+              ) : (
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-100 text-[11px] font-semibold text-slate-500 uppercase">
+                      <th className="px-5 py-3">Route</th>
+                      <th className="px-5 py-3">Driver / Conductor</th>
+                      <th className="px-5 py-3">Tickets</th>
+                      <th className="px-5 py-3">Passengers</th>
+                      <th className="px-5 py-3 text-right">Collection</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {liveTrips.map((t) => (
+                      <tr key={t.id} className="hover:bg-slate-50/50">
+                        <td className="px-5 py-3.5 font-medium text-slate-900">
+                          {t.route?.name || t.tripLabel || '—'}
+                        </td>
+                        <td className="px-5 py-3.5 text-slate-600">
+                          {t.driver?.full_name || '—'} / {t.conductor?.full_name || '—'}
+                        </td>
+                        <td className="px-5 py-3.5">{t.stats?.ticketCount || 0}</td>
+                        <td className="px-5 py-3.5">{t.stats?.passengerCount || 0}</td>
+                        <td className="px-5 py-3.5 text-right font-semibold text-emerald-700">
+                          {formatCurrency(t.stats?.totalCollection)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            {/* Tickets List */}
+            <div className="bg-white border border-slate-100 rounded-xl overflow-hidden shadow-card">
+              <div className="px-5 py-3.5 border-b border-slate-100">
+                <h3 className="text-sm font-semibold text-slate-900">Recent Tickets ({tickets.length})</h3>
+              </div>
+              {tickets.length === 0 ? (
+                <div className="p-8">
+                  <EmptyState
+                    icon={Ticket}
+                    title="No tickets issued"
+                    description="Tickets issued on this bus from the mobile app will appear here."
+                  />
+                </div>
+              ) : (
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-100 text-[11px] font-semibold text-slate-500 uppercase">
+                      <th className="px-5 py-3">Ticket Code</th>
+                      <th className="px-5 py-3">From → To</th>
+                      <th className="px-5 py-3">Passengers</th>
+                      <th className="px-5 py-3">Payment</th>
+                      <th className="px-5 py-3">Issued At</th>
+                      <th className="px-5 py-3 text-right">Fare</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {tickets.map((tk) => (
+                      <tr key={tk.id} className="hover:bg-slate-50/50">
+                        <td className="px-5 py-3.5 font-mono font-semibold text-slate-800">{tk.ticketCode}</td>
+                        <td className="px-5 py-3.5 text-slate-700">
+                          {tk.fromStop?.name || '—'} → {tk.toStop?.name || '—'}
+                        </td>
+                        <td className="px-5 py-3.5 capitalize">
+                          {tk.passengerCount} ({tk.passengerType})
+                        </td>
+                        <td className="px-5 py-3.5 uppercase">
+                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium text-[10px]">
+                            {tk.paymentMethod}
+                          </span>
+                        </td>
+                        <td className="px-5 py-3.5 text-slate-500">
+                          {tk.issuedAt ? new Date(tk.issuedAt).toLocaleString() : '—'}
+                        </td>
+                        <td className="px-5 py-3.5 text-right font-semibold text-slate-900">
+                          {formatCurrency(tk.fareAmount)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'expenses' && (
+          <div className="bg-white border border-slate-100 rounded-xl overflow-hidden shadow-card">
+            <div className="px-5 py-3.5 border-b border-slate-100">
+              <h3 className="text-sm font-semibold text-slate-900">Expenses on {date}</h3>
+            </div>
+            {expenses.length === 0 ? (
+              <div className="p-8">
+                <EmptyState
+                  icon={Receipt}
+                  title="No expenses recorded"
+                  description={`No expenses were recorded for this bus on ${date}.`}
+                />
+              </div>
+            ) : (
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-100 text-[11px] font-semibold text-slate-500 uppercase">
+                    <th className="px-5 py-3">Category</th>
+                    <th className="px-5 py-3">Notes</th>
+                    <th className="px-5 py-3">Recorded By</th>
+                    <th className="px-5 py-3">Time</th>
+                    <th className="px-5 py-3 text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {expenses.map((ex) => (
+                    <tr key={ex.id} className="hover:bg-slate-50/50">
+                      <td className="px-5 py-3.5 capitalize font-semibold text-slate-800">{ex.category}</td>
+                      <td className="px-5 py-3.5 text-slate-600">{ex.notes || '—'}</td>
+                      <td className="px-5 py-3.5 text-slate-600">{ex.recorder?.full_name || '—'}</td>
+                      <td className="px-5 py-3.5 text-slate-500">
+                        {ex.recordedAt ? new Date(ex.recordedAt).toLocaleTimeString() : '—'}
+                      </td>
+                      <td className="px-5 py-3.5 text-right font-semibold text-red-600">
+                        {formatCurrency(ex.amount)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+      </div>
+    </AppLayout>
+  )
+}

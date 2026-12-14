@@ -13,6 +13,7 @@ import UsersPage from '@/pages/users/UsersPage'
 import AddGroupPage from '@/pages/fleet/AddGroupPage'
 import AddBusScreenPage from '@/pages/fleet/AddBusScreenPage'
 import BusesPage from '@/pages/fleet/BusesPage'
+import BusDetailsPage from '@/pages/fleet/BusDetailsPage'
 import MediaLibraryPage from '@/pages/media/MediaLibraryPage'
 import PlaylistsPage from '@/pages/playlists/PlaylistsPage'
 import BrandingSettingsPage from '@/pages/settings/BrandingSettingsPage'
@@ -36,6 +37,7 @@ export default function App() {
             <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/fleet" element={<FleetPage />} />
             <Route path="/fleet/buses" element={<BusesPage />} />
+            <Route path="/fleet/bus/:busId" element={<BusDetailsPage />} />
             <Route path="/fleet/group/:id/screens" element={<GroupScreensPage />} />
             <Route path="/fleet/add-group" element={<AddGroupPage />} />
             <Route path="/fleet/add-bus-screen" element={<AddBusScreenPage />} />

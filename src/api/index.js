@@ -84,3 +84,26 @@ export const busesApi = {
   delete: (id) => api.delete(`/buses/${id}`),
   assignRoute: (id, data) => api.post(`/buses/${id}/assign-route`, data),
 }
+
+// ── Mobile Trips, Tickets, Expenses & Shifts ─────────────
+export const tripsApi = {
+  live: (params) => api.get('/trips/live', { params }),
+  start: (data) => api.post('/trips/start', data),
+  end: (id, data) => api.post(`/trips/${id}/end`, data),
+}
+
+export const ticketsApi = {
+  list: (params) => api.get('/tickets', { params }),
+  create: (data) => api.post('/tickets', data),
+  verify: (data) => api.post('/tickets/verify', data),
+}
+
+export const expensesApi = {
+  list: (params) => api.get('/expenses', { params }),
+  create: (data) => api.post('/expenses', data),
+}
+
+export const shiftsApi = {
+  summary: (params) => api.get('/shifts/summary', { params }),
+  close: (data) => api.post('/shifts/close', data),
+}

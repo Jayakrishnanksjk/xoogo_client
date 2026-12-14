@@ -451,8 +451,12 @@ export default function GroupScreensPage() {
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
                   {filteredScreens.map(screen => (
-                    <tr key={screen.id} className="hover:bg-slate-50/50 transition-colors">
-                      <td className="px-5 py-4 font-semibold text-slate-900">{screen.regNumber}</td>
+                    <tr
+                      key={screen.id}
+                      onClick={() => navigate(`/fleet/bus/${screen.id}`)}
+                      className="hover:bg-slate-50/80 transition-colors cursor-pointer"
+                    >
+                      <td className="px-5 py-4 font-semibold text-brand hover:underline">{screen.regNumber}</td>
                       <td className="px-5 py-4 font-mono text-slate-500">{screen.simNumber}</td>
                       <td className="px-5 py-4 capitalize">{screen.busType}</td>
                       <td className="px-5 py-4 font-mono text-slate-700 font-semibold uppercase tracking-wider">
