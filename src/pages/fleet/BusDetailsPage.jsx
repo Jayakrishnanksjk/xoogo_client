@@ -1,9 +1,9 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import AppLayout from '@/components/layout/AppLayout'
-import { busesApi, tripsApi, ticketsApi, expensesApi, shiftsApi } from '@/api'
+import { busesApi, tripsApi, ticketsApi, expensesApi, shiftsApi, routesApi } from '@/api'
 import { Button, Tabs, EmptyState } from '@/components/ui'
-import { ArrowLeft, Bus, IndianRupee, Ticket, Receipt, Wallet, Calendar, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Bus, IndianRupee, Ticket, Receipt, Wallet, Calendar, RefreshCw, MapPin } from 'lucide-react'
 import { toast } from 'sonner'
 
 export default function BusDetailsPage() {
@@ -14,6 +14,7 @@ export default function BusDetailsPage() {
   const [loading, setLoading] = useState(true)
 
   const [bus, setBus] = useState(null)
+  const [routeDetails, setRouteDetails] = useState(null)
   const [liveTrips, setLiveTrips] = useState([])
   const [tickets, setTickets] = useState([])
   const [expenses, setExpenses] = useState([])
@@ -31,7 +32,18 @@ export default function BusDetailsPage() {
       ])
 
       if (busRes.status === 'fulfilled') {
-        setBus(busRes.value.data.bus || busRes.value.data)
+        const busData = busRes.value.data.bus || busRes.value.data
+        setBus(busData)
+        if (busData?.routeId) {
+          try {
+            const routeRes = await routesApi.get(busData.routeId)
+            setRouteDetails(routeRes.data.route || routeRes.data)
+          } catch {
+            setRouteDetails(null)
+          }
+        } else {
+          setRouteDetails(null)
+        }
       }
       if (tripsRes.status === 'fulfilled') {
         setLiveTrips(tripsRes.value.data.trips || [])
@@ -174,6 +186,7 @@ export default function BusDetailsPage() {
         <Tabs
           tabs={[
             { id: 'trips', label: `Trips & Tickets (${tickets.length})` },
+            { id: 'route', label: `Route & Stops (${routeDetails?.stops?.length || 0})` },
             { id: 'expenses', label: `Expenses (${expenses.length})` },
           ]}
           activeTab={activeTab}
@@ -279,6 +292,55 @@ export default function BusDetailsPage() {
                 </table>
               )}
             </div>
+          </div>
+        )}
+
+        {activeTab === 'route' && (
+          <div className="bg-white border border-slate-100 rounded-xl overflow-hidden shadow-card">
+            <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  {routeDetails ? `${routeDetails.name} (${routeDetails.code})` : 'Assigned Route & Stops'}
+                </h3>
+                {routeDetails && (
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {routeDetails.distance ? `${routeDetails.distance} km` : '—'} · {routeDetails.estimatedDuration || '—'} · <span className="capitalize">{routeDetails.routeType}</span>
+                  </p>
+                )}
+              </div>
+            </div>
+            {!routeDetails || !routeDetails.stops?.length ? (
+              <div className="p-8">
+                <EmptyState
+                  icon={MapPin}
+                  title="No route or stops assigned"
+                  description="Assign a route to this bus to view its stops here."
+                />
+              </div>
+            ) : (
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-100 text-[11px] font-semibold text-slate-500 uppercase">
+                    <th className="px-5 py-3">Seq</th>
+                    <th className="px-5 py-3">Stop Name</th>
+                    <th className="px-5 py-3">Malayalam</th>
+                    <th className="px-5 py-3">Coordinates</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {routeDetails.stops.map((st, idx) => (
+                    <tr key={st.id} className="hover:bg-slate-50/50">
+                      <td className="px-5 py-3.5 font-semibold text-slate-700">{st.RouteStop?.sequenceOrder ?? idx + 1}</td>
+                      <td className="px-5 py-3.5 font-medium text-slate-900">{st.name}</td>
+                      <td className="px-5 py-3.5 text-slate-600">{st.nameMl || st.name_ml || '—'}</td>
+                      <td className="px-5 py-3.5 font-mono text-slate-500">
+                        {st.latitude && st.longitude ? `${Number(st.latitude).toFixed(5)}, ${Number(st.longitude).toFixed(5)}` : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         )}
 
