@@ -72,7 +72,7 @@ async function findOrCreateStop(name, nameMl, latitude, longitude, district, sta
   }, { transaction })
 }
 
-function formatStops(routePlain) {
+export function formatStops(routePlain) {
   if (routePlain.stops && routePlain.stops.length > 0) {
     const mapped = routePlain.stops.map(s => {
       const seq = s.RouteStop ? s.RouteStop.sequenceOrder : (s.sequenceOrder ?? 0)
@@ -115,7 +115,7 @@ function formatStops(routePlain) {
   return routePlain
 }
 
-function routeInclude() {
+export function routeInclude() {
   return [
     {
       model: Stop,
@@ -131,7 +131,7 @@ function routeInclude() {
   ]
 }
 
-async function createRouteStops(routeId, stopsData, transaction) {
+export async function createRouteStops(routeId, stopsData, transaction) {
   const entries = []
   for (let idx = 0; idx < stopsData.length; idx++) {
     const s = stopsData[idx]
@@ -479,7 +479,13 @@ router.post('/import/confirm', authenticate, async (req, res) => {
 
 router.get('/', authenticate, async (req, res) => {
   try {
+    // Fleet-owned routes are private: everyone except superadmin sees shared
+    // routes (no group) plus their own fleet's routes.
+    const where = req.user.role === 'superadmin'
+      ? {}
+      : { [Op.or]: [{ groupId: null }, ...(req.user.group_id ? [{ groupId: req.user.group_id }] : [])] }
     const routes = await Route.findAll({
+      where,
       order: [['created_at', 'DESC']],
       include: routeInclude(),
     })

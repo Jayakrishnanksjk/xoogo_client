@@ -17,6 +17,8 @@ import {
   ChevronRight,
   AlertTriangle,
   Clock,
+  MapPin,
+  Route as RouteIcon,
 } from 'lucide-react'
 import clsx from 'clsx'
 
@@ -32,6 +34,16 @@ const initials = (name) =>
     .map((w) => w[0])
     .join('')
     .toUpperCase()
+
+
+const fmtTime = (t) => {
+  if (!t) return '—'
+  const [h, m] = String(t).split(':').map(Number)
+  if (Number.isNaN(h)) return t
+  const d = new Date()
+  d.setHours(h, m || 0, 0, 0)
+  return d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })
+}
 
 const ROLE_GROUPS = [
   { role: 'manager', title: 'Managers', tone: 'blue' },
@@ -288,6 +300,55 @@ export default function OwnerDetailsPage() {
                 </div>
               )}
             </Panel>
+
+            <div className="grid lg:grid-cols-2 gap-4">
+              <Panel title="Routes" count={(g.routes || []).length}>
+                {!(g.routes || []).length ? (
+                  <EmptyState icon={RouteIcon} title="No routes yet" />
+                ) : (
+                  <ul className="divide-y divide-slate-100">
+                    {g.routes.map((r) => (
+                      <li key={r.id} className="px-5 py-3 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-semibold text-slate-900 truncate">{r.name}</p>
+                          <p className="text-xs text-slate-500 font-mono">{r.code}</p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="flex items-center gap-1 text-xs text-slate-500">
+                            <MapPin size={12} className="text-slate-400" />
+                            {r.stopCount} stops
+                          </span>
+                          {r.owned ? <Pill tone="blue">Fleet</Pill> : <Pill>Shared</Pill>}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Panel>
+
+              <Panel title="Trips" count={(g.trips || []).length}>
+                {!(g.trips || []).length ? (
+                  <EmptyState icon={Clock} title="No trips yet" />
+                ) : (
+                  <ul className="divide-y divide-slate-100">
+                    {g.trips.map((t) => (
+                      <li key={t.id} className="px-5 py-3">
+                        <div className="flex items-center justify-between gap-3">
+                          <p className="text-[13px] font-semibold text-slate-900 truncate">{t.name}</p>
+                          <span className="text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                            {fmtTime(t.startTime)} – {fmtTime(t.endTime)}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5 truncate">
+                          {t.route?.name || 'No route'}
+                          {t.buses?.length ? ` · ${t.buses.map((b) => b.regNumber).join(', ')}` : ' · No bus assigned'}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Panel>
+            </div>
 
             <Panel title="People" count={g.people.length}>
               {g.people.length === 0 ? (

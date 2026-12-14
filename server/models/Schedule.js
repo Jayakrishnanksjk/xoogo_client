@@ -26,6 +26,12 @@ const Schedule = sequelize.define('Schedule', {
   endTime: {
     type: DataTypes.TIME,
     allowNull: true,
+  },
+  // Fleet (group) that owns this trip. NULL = shared / created by admin.
+  groupId: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    field: 'group_id',
   }
 }, {
   tableName: 'trips',

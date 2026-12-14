@@ -19,6 +19,7 @@ import Region from './Region.js'
 import Ticket from './Ticket.js'
 import Expense from './Expense.js'
 import ShiftSummary from './ShiftSummary.js'
+import BusStaff from './BusStaff.js'
 
 // Setup associations
 Group.hasMany(User, {
@@ -131,6 +132,12 @@ Bus.hasMany(ShiftSummary, { foreignKey: 'bus_id', as: 'shiftSummaries', onDelete
 ShiftSummary.belongsTo(Bus, { foreignKey: 'bus_id', as: 'bus' })
 ShiftSummary.belongsTo(User, { foreignKey: 'conductor_id', as: 'conductor', onDelete: 'SET NULL' })
 
+// Per-bus staff assignments (owner fleet setup)
+Bus.hasMany(BusStaff, { foreignKey: 'bus_id', as: 'staffAssignments', onDelete: 'CASCADE' })
+BusStaff.belongsTo(Bus, { foreignKey: 'bus_id', as: 'bus' })
+BusStaff.belongsTo(User, { foreignKey: 'user_id', as: 'user', onDelete: 'CASCADE' })
+User.hasMany(BusStaff, { foreignKey: 'user_id', as: 'busAssignments', onDelete: 'CASCADE' })
+
 export {
   sequelize,
   User,
@@ -154,4 +161,5 @@ export {
   Ticket,
   Expense,
   ShiftSummary,
+  BusStaff,
 }

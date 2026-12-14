@@ -1,6 +1,6 @@
 import express from 'express'
 import { Op, fn, col } from 'sequelize'
-import { User, Group, Bus, Route, Ticket } from '../models/index.js'
+import { User, Group, Bus, Route, Ticket, Schedule, ScheduleRoute, RouteStop } from '../models/index.js'
 import { authenticate, requireRole } from '../middleware/auth.js'
 
 /**
@@ -133,6 +133,70 @@ router.get('/:id', async (req, res) => {
     const { date } = todayRange(req.query.date)
     const collection = await collectionByBus(buses.map((b) => b.id), date)
 
+    // Routes & trips per group: owned by the group, or used by its buses
+    const routesByGroup = {}
+    const tripsByGroup = {}
+    for (const g of groups) {
+      const gBuses = buses.filter((b) => b.groupId === g.id)
+      const usedRouteIds = gBuses.map((b) => b.routeId).filter(Boolean)
+      try {
+        const routes = await Route.findAll({
+          where: { [Op.or]: [{ groupId: g.id }, ...(usedRouteIds.length ? [{ id: { [Op.in]: usedRouteIds } }] : [])] },
+          attributes: ['id', 'name', 'code', 'groupId'],
+          order: [['name', 'ASC']],
+        })
+        const counts = routes.length
+          ? await RouteStop.findAll({
+              where: { routeId: { [Op.in]: routes.map((r) => r.id) } },
+              attributes: ['routeId', [fn('COUNT', col('id')), 'n']],
+              group: [col('route_id')],
+              raw: true,
+            })
+          : []
+        routesByGroup[g.id] = routes.map((r) => ({
+          id: r.id,
+          name: r.name,
+          code: r.code,
+          owned: r.groupId === g.id,
+          stopCount: parseInt(counts.find((c) => c.routeId === r.id)?.n, 10) || 0,
+        }))
+
+        const trips = await Schedule.findAll({
+          where: { groupId: g.id },
+          attributes: ['id', 'name', 'startTime', 'endTime', 'status'],
+          include: [
+            { model: ScheduleRoute, as: 'scheduleRoutes', attributes: ['id'], include: [{ model: Route, as: 'route', attributes: ['id', 'name'] }] },
+            { model: Bus, as: 'buses', attributes: ['id', 'regNumber'], through: { attributes: [] } },
+          ],
+          order: [['startTime', 'ASC']],
+        })
+        // plus trips assigned to the group's buses that aren't tagged to the group (admin-created)
+        const tagged = new Set(trips.map((t) => t.id))
+        const extra = gBuses.length
+          ? await Schedule.findAll({
+              attributes: ['id', 'name', 'startTime', 'endTime', 'status'],
+              include: [
+                { model: Bus, as: 'buses', attributes: ['id', 'regNumber'], through: { attributes: [] }, where: { groupId: g.id }, required: true },
+                { model: ScheduleRoute, as: 'scheduleRoutes', attributes: ['id'], include: [{ model: Route, as: 'route', attributes: ['id', 'name'] }] },
+              ],
+            })
+          : []
+        tripsByGroup[g.id] = [...trips, ...extra.filter((t) => !tagged.has(t.id))].map((t) => ({
+          id: t.id,
+          name: t.name,
+          startTime: t.startTime,
+          endTime: t.endTime,
+          status: t.status,
+          route: t.scheduleRoutes?.[0]?.route || null,
+          buses: t.buses || [],
+        }))
+      } catch (e) {
+        console.error('Owner routes/trips lookup failed:', e.message)
+        routesByGroup[g.id] = []
+        tripsByGroup[g.id] = []
+      }
+    }
+
     res.json({
       owner,
       date,
@@ -158,6 +222,8 @@ router.get('/:id', async (req, res) => {
             today: collection ? collection[b.id] : null,
           })),
           people: people.filter((p) => p.group_id === g.id),
+          routes: routesByGroup[g.id] || [],
+          trips: tripsByGroup[g.id] || [],
         }
       }),
     })

@@ -36,6 +36,12 @@ const Route = sequelize.define('Route', {
   status: {
     type: DataTypes.ENUM('active', 'inactive'),
     defaultValue: 'active',
+  },
+  // Fleet (group) that owns this route. NULL = shared / created by admin.
+  groupId: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    field: 'group_id',
   }
 }, {
   timestamps: true,

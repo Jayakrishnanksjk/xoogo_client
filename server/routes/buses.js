@@ -1,9 +1,9 @@
 import express from 'express'
 import { Op } from 'sequelize'
-import { Bus, Group, Route, Schedule, BusSchedule, User } from '../models/index.js'
+import { Bus, Group, Route, Schedule, BusSchedule, User, BusStaff } from '../models/index.js'
 import { authenticate } from '../middleware/auth.js'
 
-function generateBusId(regNumber) {
+export function generateBusId(regNumber) {
   let hash = 5381
   const str = String(regNumber).trim()
   for (let i = 0; i < str.length; i++) {
@@ -162,7 +162,19 @@ router.get('/:id', async (req, res) => {
       }
     }
 
-    res.json({ ...bus.toJSON(), staff })
+    // Staff assigned to this specific bus (owner fleet setup)
+    let assignedStaff = []
+    try {
+      const links = await BusStaff.findAll({
+        where: { busId: bus.id },
+        include: [{ model: User, as: 'user', attributes: STAFF_ATTRS }],
+      })
+      assignedStaff = links.filter((l) => l.user).map((l) => l.user.toJSON())
+    } catch (assignErr) {
+      console.error('Get bus assigned staff error:', assignErr.message)
+    }
+
+    res.json({ ...bus.toJSON(), staff, assignedStaff })
   } catch (error) {
     console.error('Get bus error:', error)
     res.status(500).json({ message: 'Internal server error.' })

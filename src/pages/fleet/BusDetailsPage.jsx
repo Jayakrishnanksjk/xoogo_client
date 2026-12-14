@@ -213,6 +213,8 @@ export default function BusDetailsPage() {
   const schedules = bus?.schedules || []
   const stops = routeDetails?.stops || []
   const staff = bus?.staff || []
+  const assignedStaff = bus?.assignedStaff || []
+  const assignedIds = new Set(assignedStaff.map((p) => p.id))
   const STAFF_GROUPS = [
     { role: 'manager', title: 'Managers', tone: 'blue' },
     { role: 'driver', title: 'Drivers', tone: 'amber' },
@@ -521,7 +523,7 @@ export default function BusDetailsPage() {
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <p className="text-[13px] font-semibold text-slate-900 truncate">{p.full_name}</p>
-                                  {isBusManager && <Pill tone="blue">This bus</Pill>}
+                                  {(isBusManager || assignedIds.has(p.id)) && <Pill tone="blue">This bus</Pill>}
                                   {p.status === 'inactive' && <Pill>Inactive</Pill>}
                                 </div>
                                 <div className="mt-1 space-y-0.5 text-xs text-slate-500">
@@ -548,8 +550,10 @@ export default function BusDetailsPage() {
                   )
                 })}
                 <p className="text-xs text-slate-400 px-1">
-                  Showing everyone in the {bus.group?.name || 'bus'} group. Drivers and conductors aren’t assigned to
-                  individual buses yet.
+                  Showing everyone in the {bus.group?.name || 'bus'} group.{' '}
+                  {assignedStaff.length
+                    ? `${assignedStaff.length} assigned to this bus (marked “This bus”).`
+                    : 'Nobody is assigned to this bus yet — owners assign staff from the mobile app.'}
                 </p>
               </>
             )}
