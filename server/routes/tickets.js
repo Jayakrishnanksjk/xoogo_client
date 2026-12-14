@@ -84,7 +84,7 @@ router.post('/verify', authenticate, async (req, res) => {
       include: [
         { model: Stop, as: 'fromStop', attributes: ['id', 'name', 'nameMl'] },
         { model: Stop, as: 'toStop', attributes: ['id', 'name', 'nameMl'] },
-        { model: Trip, as: 'trip', attributes: ['id', 'status', 'busId'] },
+        { model: Trip, as: 'trip', attributes: ['id', 'name', 'status'] },
       ],
     })
 

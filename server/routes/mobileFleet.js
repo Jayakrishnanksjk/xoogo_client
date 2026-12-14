@@ -12,6 +12,8 @@ import {
   ScheduleRoute,
   BusSchedule,
   BusStaff,
+  Ticket,
+  Expense,
 } from '../models/index.js'
 import { authenticate, requireRole } from '../middleware/auth.js'
 import { generateBusId } from './buses.js'
@@ -253,11 +255,17 @@ router.post('/routes', withFleet(async (req, res) => {
 router.get('/stops/search', withFleet(async (req, res) => {
   const q = String(req.query.q || '').trim()
   if (q.length < 2) return res.json({ stops: [] })
+  // Stops from the shared Nool stop database. Names starting with the text come
+  // first, then other matches; Malayalam names are searched too.
+  const like = `%${q}%`
   const stops = await Stop.findAll({
-    where: { name: { [Op.iLike]: `%${q}%` } },
-    attributes: ['id', 'name', 'latitude', 'longitude', 'district', 'state'],
-    order: [['name', 'ASC']],
-    limit: 15,
+    where: { [Op.or]: [{ name: { [Op.iLike]: like } }, { nameMl: { [Op.iLike]: like } }] },
+    attributes: ['id', 'name', 'nameMl', 'latitude', 'longitude', 'district', 'state'],
+    order: [
+      [sequelize.literal(`CASE WHEN "Stop"."name" ILIKE ${sequelize.escape(`${q}%`)} THEN 0 ELSE 1 END`), 'ASC'],
+      ['name', 'ASC'],
+    ],
+    limit: 25,
   })
   res.json({ stops })
 }))
@@ -368,6 +376,171 @@ router.delete('/buses/:id/staff/:userId', withFleet(async (req, res) => {
   await BusStaff.destroy({ where: { busId: bus.id, userId: req.params.userId } })
   if (bus.managedBy === req.params.userId) await bus.update({ managedBy: null })
   res.json({ ok: true })
+}))
+
+// ── dashboard (owner / manager) ─────────────────────────────
+// Days are India days (IST), so early-morning tickets count on the right date.
+const IST_OFFSET_MS = 330 * 60 * 1000
+const todayIST = () => new Date(Date.now() + IST_OFFSET_MS).toISOString().slice(0, 10)
+const istRange = (d) => ({ start: new Date(`${d}T00:00:00.000+05:30`), end: new Date(`${d}T23:59:59.999+05:30`) })
+const istDay = (ts) => new Date(new Date(ts).getTime() + IST_OFFSET_MS).toISOString().slice(0, 10)
+const validDate = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d || '')) ? d : todayIST())
+const num = (v) => parseFloat(v) || 0
+
+router.get('/dashboard', withFleet(async (req, res) => {
+  const date = validDate(req.query.date)
+  const buses = await Bus.findAll({
+    where: { groupId: req.fleet.id },
+    include: [{ model: Route, as: 'route', attributes: ['id', 'name'] }],
+    order: [['regNumber', 'ASC']],
+  })
+  const busIds = buses.map((b) => b.id)
+
+  // 7-day window ending on the selected date (for the date picker)
+  const days = []
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(`${date}T12:00:00+05:30`)
+    d.setDate(d.getDate() - i)
+    days.push(istDay(d))
+  }
+  const windowStart = istRange(days[0]).start
+  const { start, end } = istRange(date)
+
+  const [tickets, expenses] = busIds.length
+    ? await Promise.all([
+        Ticket.findAll({
+          where: { busId: { [Op.in]: busIds }, paymentStatus: 'paid', issuedAt: { [Op.between]: [windowStart, end] } },
+          attributes: ['busId', 'fareAmount', 'paymentMethod', 'passengerCount', 'issuedAt'],
+          raw: true,
+        }),
+        Expense.findAll({
+          where: { busId: { [Op.in]: busIds }, recordedAt: { [Op.between]: [windowStart, end] } },
+          include: [{ model: User, as: 'recorder', attributes: ['id', 'full_name'] }],
+          order: [['recordedAt', 'DESC']],
+        }),
+      ])
+    : [[], []]
+
+  const blank = () => ({ collection: 0, cash: 0, upi: 0, tickets: 0, passengers: 0, expenses: 0 })
+  const perBus = Object.fromEntries(busIds.map((id) => [id, { ...blank(), lastTicketAt: null }]))
+  const perDay = Object.fromEntries(days.map((d) => [d, blank()]))
+
+  for (const t of tickets) {
+    const day = istDay(t.issuedAt)
+    const amt = num(t.fareAmount)
+    const pd = perDay[day]
+    if (pd) {
+      pd.collection += amt
+      pd[t.paymentMethod === 'upi' ? 'upi' : 'cash'] += amt
+      pd.tickets += 1
+      pd.passengers += t.passengerCount || 1
+    }
+    if (day === date) {
+      const b = perBus[t.busId]
+      b.collection += amt
+      b[t.paymentMethod === 'upi' ? 'upi' : 'cash'] += amt
+      b.tickets += 1
+      b.passengers += t.passengerCount || 1
+      if (!b.lastTicketAt || new Date(t.issuedAt) > new Date(b.lastTicketAt)) b.lastTicketAt = t.issuedAt
+    }
+  }
+  const dayExpenses = []
+  for (const e of expenses) {
+    const day = istDay(e.recordedAt)
+    if (perDay[day]) perDay[day].expenses += num(e.amount)
+    if (day === date) {
+      perBus[e.busId].expenses += num(e.amount)
+      dayExpenses.push(e)
+    }
+  }
+
+  const totals = perDay[date]
+  const regById = Object.fromEntries(buses.map((b) => [b.id, b.regNumber]))
+  const ACTIVE_MS = 45 * 60 * 1000
+
+  res.json({
+    date,
+    today: todayIST(),
+    group: { id: req.fleet.id, name: req.fleet.name },
+    totals: { ...totals, profit: totals.collection - totals.expenses },
+    days: days.map((d) => ({ date: d, ...perDay[d], profit: perDay[d].collection - perDay[d].expenses })),
+    buses: buses.map((b) => ({
+      id: b.id,
+      busId: b.busId,
+      regNumber: b.regNumber,
+      displayName: b.displayName,
+      busType: b.busType,
+      route: b.route,
+      ...perBus[b.id],
+      profit: perBus[b.id].collection - perBus[b.id].expenses,
+      active: Boolean(perBus[b.id].lastTicketAt && Date.now() - new Date(perBus[b.id].lastTicketAt) < ACTIVE_MS),
+    })),
+    expenses: dayExpenses.map((e) => ({
+      id: e.id,
+      busId: e.busId,
+      regNumber: regById[e.busId],
+      category: e.category,
+      amount: num(e.amount),
+      notes: e.notes,
+      recordedAt: e.recordedAt,
+      recordedBy: e.recorder?.full_name || null,
+    })),
+  })
+}))
+
+// Tickets for one bus on one day
+router.get('/buses/:id/tickets', withFleet(async (req, res) => {
+  const bus = await fleetBus(req, req.params.id)
+  if (!bus) return res.status(404).json({ message: 'Bus not found in your fleet.' })
+  const date = validDate(req.query.date)
+  const { start, end } = istRange(date)
+  const tickets = await Ticket.findAll({
+    where: { busId: bus.id, issuedAt: { [Op.between]: [start, end] } },
+    include: [
+      { model: Stop, as: 'fromStop', attributes: ['id', 'name'] },
+      { model: Stop, as: 'toStop', attributes: ['id', 'name'] },
+      { model: User, as: 'issuer', attributes: ['id', 'full_name'] },
+    ],
+    order: [['issuedAt', 'DESC']],
+    limit: 500,
+  })
+  res.json({
+    date,
+    bus: { id: bus.id, regNumber: bus.regNumber, displayName: bus.displayName },
+    tickets: tickets.map((t) => ({
+      id: t.id,
+      ticketCode: t.ticketCode,
+      from: t.fromStop?.name || '—',
+      to: t.toStop?.name || '—',
+      passengerType: t.passengerType,
+      passengerCount: t.passengerCount,
+      fareAmount: num(t.fareAmount),
+      paymentMethod: t.paymentMethod,
+      paymentStatus: t.paymentStatus,
+      issuedAt: t.issuedAt,
+      issuedBy: t.issuer?.full_name || null,
+    })),
+  })
+}))
+
+// Owner / manager records an expense for a bus
+const EXPENSE_CATEGORIES = ['fuel', 'maintenance', 'batta', 'toll', 'other']
+router.post('/expenses', withFleet(async (req, res) => {
+  const bus = await fleetBus(req, req.body?.busId)
+  if (!bus) return res.status(404).json({ message: 'Choose a bus from your fleet.' })
+  const amount = num(req.body?.amount)
+  if (!(amount > 0)) return res.status(400).json({ message: 'Enter an amount.' })
+  const category = EXPENSE_CATEGORIES.includes(req.body?.category) ? req.body.category : 'other'
+  const expense = await Expense.create({
+    busId: bus.id,
+    tripId: null,
+    category,
+    amount,
+    notes: String(req.body?.notes || '').trim() || null,
+    recordedBy: req.user.id,
+    recordedAt: new Date(),
+  })
+  res.status(201).json({ expense })
 }))
 
 export default router
