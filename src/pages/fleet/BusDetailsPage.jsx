@@ -183,15 +183,18 @@ export default function BusDetailsPage() {
         </div>
 
         {/* Tabs */}
-        <Tabs
-          tabs={[
-            { id: 'trips', label: `Trips & Tickets (${tickets.length})` },
-            { id: 'route', label: `Route & Stops (${routeDetails?.stops?.length || 0})` },
-            { id: 'expenses', label: `Expenses (${expenses.length})` },
-          ]}
-          activeTab={activeTab}
-          onChange={setActiveTab}
-        />
+        <div className="border-b border-slate-200">
+          <Tabs
+            tabs={[
+              { id: 'trips', label: `Trips & Tickets (${tickets.length})` },
+              { id: 'route', label: `Route & Stops (${routeDetails?.stops?.length || 0})` },
+              { id: 'expenses', label: `Expenses (${expenses.length})` },
+            ]}
+            active={activeTab}
+            onChange={setActiveTab}
+            variant="underline"
+          />
+        </div>
 
         {activeTab === 'trips' && (
           <div className="space-y-6">
