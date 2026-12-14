@@ -14,6 +14,31 @@ router.post('/start', authenticate, async (req, res) => {
     const bus = await Bus.findByPk(busId)
     if (!bus) return res.status(404).json({ message: 'Bus not found.' })
 
+    // `Trip` is currently the unified schedules table (no live-run columns).
+    // Until a trip-runs table exists, "starting" a trip returns the bus's
+    // assigned trip so tickets can reference it. Nothing is written.
+    if (!Trip.rawAttributes.busId || !Trip.rawAttributes.startedAt) {
+      const assigned = await bus.getSchedules({
+        attributes: ['id', 'name', 'startTime', 'endTime', 'status'],
+        joinTableAttributes: [],
+      })
+      const pick = (scheduleId && assigned.find((t) => t.id === scheduleId)) || assigned[0]
+      if (!pick) {
+        return res.status(409).json({ message: 'No trip is assigned to this bus. Assign a trip in the admin panel.' })
+      }
+      return res.status(200).json({
+        trip: {
+          ...pick.toJSON(),
+          busId: bus.id,
+          routeId: routeId || bus.routeId || null,
+          conductorId: conductorId || req.user.id,
+          tripLabel: tripLabel || pick.name,
+          startedAt: new Date(),
+        },
+        liveTracking: false,
+      })
+    }
+
     const existingLive = await Trip.findOne({ where: { busId, status: 'live' } })
     if (existingLive) {
       return res.status(409).json({ message: 'Bus already has a live trip.', trip: existingLive })

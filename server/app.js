@@ -22,6 +22,7 @@ import expenseRoutes from './routes/expenses.js'
 import shiftRoutes from './routes/shifts.js'
 import reportRoutes from './routes/reports.js'
 import ownerRoutes from './routes/owners.js'
+import mobileAuthRoutes from './routes/mobileAuth.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -62,6 +63,7 @@ app.use('/uploads', express.static(uploadsPath, {
 
 // API Routes
 app.use('/api/auth', authRoutes)
+app.use('/api/mobile/auth', mobileAuthRoutes)
 app.use('/api/users', userRoutes)
 app.use('/api/groups', groupRoutes)
 app.use('/api/routes', routeRoutes)

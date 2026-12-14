@@ -1,0 +1,239 @@
+import express from 'express'
+import crypto from 'crypto'
+import jwt from 'jsonwebtoken'
+import { Op } from 'sequelize'
+import { sequelize, User, Group } from '../models/index.js'
+
+/**
+ * Mobile app login — phone + OTP.
+ *
+ *   POST /api/mobile/auth/request-otp { phone }            → sends OTP (no-op until SMS is configured)
+ *   POST /api/mobile/auth/verify      { phone, otp }        → one of:
+ *        { status: 'ok',     token, user }                         single account
+ *        { status: 'select', selectionToken, accounts: [...] }     phone has several accounts
+ *        { status: 'new',    registrationToken }                   phone not registered → owner sign-up
+ *   POST /api/mobile/auth/select      { selectionToken, userId }       → { token, user }
+ *   POST /api/mobile/auth/register    { registrationToken, fullName, fleetName } → { token, user }
+ *
+ * Existing /api/auth/login (website) is untouched.
+ */
+const router = express.Router()
+
+// ── OTP ─────────────────────────────────────────────────────
+// TEMPORARY: until an SMS provider is configured every number uses a fixed code.
+// To switch to real SMS later, implement sendOtp/checkOtp against the provider.
+const DEV_OTP = process.env.MOBILE_DEV_OTP || '1234'
+
+async function sendOtp(phone) { // eslint-disable-line no-unused-vars
+  // TODO(SMS): generate a random code, store it with an expiry, send via provider.
+  return true
+}
+
+async function checkOtp(phone, otp) { // eslint-disable-line no-unused-vars
+  // TODO(SMS): compare with the stored code for this phone and expire it after use.
+  return String(otp || '').trim() === DEV_OTP
+}
+
+// ── simple in-memory rate limit (per phone + IP) ────────────
+const attempts = new Map()
+const WINDOW_MS = 15 * 60 * 1000
+const MAX_ATTEMPTS = 10
+function rateLimited(key) {
+  const now = Date.now()
+  const rec = attempts.get(key)
+  if (!rec || now - rec.start > WINDOW_MS) {
+    attempts.set(key, { start: now, count: 1 })
+    return false
+  }
+  rec.count += 1
+  return rec.count > MAX_ATTEMPTS
+}
+
+// ── helpers ─────────────────────────────────────────────────
+const normalizePhone = (p) => String(p || '').replace(/\D/g, '').slice(-10)
+
+const phoneVariants = (p10) => [p10, `+91${p10}`, `91${p10}`, `0${p10}`, `+91 ${p10}`]
+
+const ROLE_LABELS = {
+  partner: 'Owner',
+  manager: 'Manager',
+  conductor: 'Conductor',
+  driver: 'Driver',
+  operator: 'Operator',
+  admin: 'Admin',
+  superadmin: 'Super Admin',
+}
+
+function secret() {
+  if (!process.env.JWT_SECRET) throw new Error('JWT_SECRET missing')
+  return process.env.JWT_SECRET
+}
+
+const signSession = (user) =>
+  jwt.sign({ id: user.id, role: user.role }, secret(), { expiresIn: process.env.JWT_EXPIRES_IN || '7d' })
+
+const signStep = (phone, purpose) => jwt.sign({ phone, purpose }, secret(), { expiresIn: '15m' })
+
+function readStep(token, purpose) {
+  try {
+    const d = jwt.verify(token, secret())
+    return d.purpose === purpose ? d : null
+  } catch {
+    return null
+  }
+}
+
+async function accountsForPhone(p10) {
+  return User.findAll({
+    where: { phone: { [Op.in]: phoneVariants(p10) }, status: 'active' },
+    include: [{ model: Group, as: 'group', attributes: ['id', 'name', 'status'] }],
+    order: [['created_at', 'ASC']],
+  })
+}
+
+function publicUser(user) {
+  const u = user.toJSON()
+  return {
+    id: u.id,
+    full_name: u.full_name,
+    name: u.full_name,
+    email: u.email,
+    phone: u.phone,
+    role: u.role,
+    roleLabel: ROLE_LABELS[u.role] || u.role,
+    status: u.status,
+    group_id: u.group_id,
+    group: u.group ? { id: u.group.id, name: u.group.name } : null,
+  }
+}
+
+async function completeLogin(user, res) {
+  user.last_login_at = new Date()
+  await user.save({ fields: ['last_login_at'] })
+  res.json({ status: 'ok', token: signSession(user), user: publicUser(user) })
+}
+
+const fail = (res, code, message) => res.status(code).json({ message })
+
+// ── routes ──────────────────────────────────────────────────
+router.post('/request-otp', async (req, res) => {
+  const p10 = normalizePhone(req.body?.phone)
+  if (p10.length !== 10) return fail(res, 400, 'Enter a valid 10-digit mobile number.')
+  if (rateLimited(`otp:${req.ip}:${p10}`)) return fail(res, 429, 'Too many attempts. Try again in a few minutes.')
+  await sendOtp(p10)
+  res.json({ sent: true })
+})
+
+router.post('/verify', async (req, res) => {
+  try {
+    const p10 = normalizePhone(req.body?.phone)
+    if (p10.length !== 10) return fail(res, 400, 'Enter a valid 10-digit mobile number.')
+    if (rateLimited(`verify:${req.ip}:${p10}`)) return fail(res, 429, 'Too many attempts. Try again in a few minutes.')
+    if (!(await checkOtp(p10, req.body?.otp))) return fail(res, 401, 'Incorrect OTP.')
+
+    const accounts = await accountsForPhone(p10)
+
+    if (accounts.length === 0) {
+      return res.json({ status: 'new', registrationToken: signStep(p10, 'register') })
+    }
+    if (accounts.length === 1) {
+      return completeLogin(accounts[0], res)
+    }
+    return res.json({
+      status: 'select',
+      selectionToken: signStep(p10, 'select'),
+      accounts: accounts.map((a) => ({
+        id: a.id,
+        fullName: a.full_name,
+        role: a.role,
+        roleLabel: ROLE_LABELS[a.role] || a.role,
+        groupName: a.group?.name || null,
+      })),
+    })
+  } catch (err) {
+    console.error('Mobile verify error:', err)
+    fail(res, 500, 'Could not verify. Please try again.')
+  }
+})
+
+router.post('/select', async (req, res) => {
+  try {
+    const step = readStep(req.body?.selectionToken, 'select')
+    if (!step) return fail(res, 401, 'Session expired. Please verify your number again.')
+    const accounts = await accountsForPhone(step.phone)
+    const user = accounts.find((a) => a.id === req.body?.userId)
+    if (!user) return fail(res, 404, 'That account is not available for this number.')
+    return completeLogin(user, res)
+  } catch (err) {
+    console.error('Mobile select error:', err)
+    fail(res, 500, 'Could not sign in. Please try again.')
+  }
+})
+
+router.post('/register', async (req, res) => {
+  const step = readStep(req.body?.registrationToken, 'register')
+  if (!step) return fail(res, 401, 'Session expired. Please verify your number again.')
+
+  const fullName = String(req.body?.fullName || '').trim()
+  const fleetName = String(req.body?.fleetName || '').trim() || `${fullName} Fleet`
+  if (fullName.length < 2) return fail(res, 400, 'Please enter your name.')
+
+  const t = await sequelize.transaction()
+  try {
+    // Re-check: the number may have been registered meanwhile
+    const existing = await User.count({ where: { phone: { [Op.in]: phoneVariants(step.phone) } }, transaction: t })
+    if (existing > 0) {
+      await t.rollback()
+      return fail(res, 409, 'This number is already registered. Please log in again.')
+    }
+
+    // Group names are unique — add the last 4 digits if the name is taken
+    let groupName = fleetName
+    if (await Group.count({ where: { name: groupName }, transaction: t })) {
+      groupName = `${fleetName} (${step.phone.slice(-4)})`
+    }
+    if (await Group.count({ where: { name: groupName }, transaction: t })) {
+      groupName = `${fleetName} (${crypto.randomBytes(2).toString('hex')})`
+    }
+
+    const group = await Group.create(
+      { name: groupName, description: 'Created from the mobile app', status: 'active' },
+      { transaction: t }
+    )
+
+    // Email is required & unique on users; mobile owners get an internal placeholder.
+    let email = `${step.phone}@mobile.noolweb.app`
+    if (await User.count({ where: { email }, transaction: t })) {
+      email = `${step.phone}.${crypto.randomBytes(3).toString('hex')}@mobile.noolweb.app`
+    }
+
+    const user = await User.create(
+      {
+        full_name: fullName,
+        email,
+        phone: step.phone,
+        // Mobile owners sign in with OTP; this random password is never shown or used.
+        password: crypto.randomBytes(18).toString('base64url'),
+        role: 'partner',
+        status: 'active',
+        group_id: group.id,
+      },
+      { transaction: t }
+    )
+
+    group.ownerId = user.id
+    await group.save({ transaction: t })
+    await t.commit()
+
+    const fresh = await User.findByPk(user.id, {
+      include: [{ model: Group, as: 'group', attributes: ['id', 'name', 'status'] }],
+    })
+    return completeLogin(fresh, res)
+  } catch (err) {
+    await t.rollback().catch(() => {})
+    console.error('Mobile register error:', err)
+    fail(res, 500, 'Could not create your account. Please try again.')
+  }
+})
+
+export default router
