@@ -2,8 +2,8 @@ import { useState, useEffect, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import AppLayout from '@/components/layout/AppLayout'
 import { busesApi, tripsApi, ticketsApi, expensesApi, shiftsApi, routesApi } from '@/api'
-import { Button, Tabs, EmptyState } from '@/components/ui'
-import { ArrowLeft, Bus, IndianRupee, Ticket, Receipt, Wallet, Calendar, RefreshCw, MapPin } from 'lucide-react'
+import { Button, Tabs, EmptyState, StatCard } from '@/components/ui'
+import { ArrowLeft, Bus, IndianRupee, Ticket, Receipt, Wallet, Calendar, RefreshCw, MapPin, Clock } from 'lucide-react'
 import { toast } from 'sonner'
 
 export default function BusDetailsPage() {
@@ -134,52 +134,41 @@ export default function BusDetailsPage() {
 
         {/* Finance Summary Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-          <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-card">
-            <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-              <span>Total Collection</span>
-              <IndianRupee size={14} className="text-emerald-600" />
-            </div>
-            <p className="text-xl font-bold text-slate-900">{formatCurrency(summary?.totalCollection)}</p>
-            <p className="text-[11px] text-slate-400 mt-1">{summary?.ticketsIssued || 0} tickets issued</p>
-          </div>
-
-          <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-card">
-            <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-              <span>UPI Collection</span>
-              <Wallet size={14} className="text-blue-600" />
-            </div>
-            <p className="text-xl font-bold text-slate-900">{formatCurrency(summary?.upiTotal)}</p>
-            <p className="text-[11px] text-slate-400 mt-1">Digital payments</p>
-          </div>
-
-          <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-card">
-            <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-              <span>Cash Collection</span>
-              <IndianRupee size={14} className="text-amber-600" />
-            </div>
-            <p className="text-xl font-bold text-slate-900">{formatCurrency(summary?.cashTotal)}</p>
-            <p className="text-[11px] text-slate-400 mt-1">Cash in hand</p>
-          </div>
-
-          <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-card">
-            <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-              <span>Total Expenses</span>
-              <Receipt size={14} className="text-red-500" />
-            </div>
-            <p className="text-xl font-bold text-red-600">{formatCurrency(summary?.totalExpenses)}</p>
-            <p className="text-[11px] text-slate-400 mt-1">{expenses.length} entries on {date}</p>
-          </div>
-
-          <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-card">
-            <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-              <span>Net Cash Handover</span>
-              <Ticket size={14} className="text-indigo-600" />
-            </div>
-            <p className="text-xl font-bold text-indigo-700">{formatCurrency(summary?.netCashHandover)}</p>
-            <p className="text-[11px] text-slate-400 mt-1">
-              Shift: <span className="capitalize font-medium">{summary?.shift?.status || 'open'}</span>
-            </p>
-          </div>
+          <StatCard
+            icon={IndianRupee}
+            theme="green"
+            label="Total Collection"
+            value={formatCurrency(summary?.totalCollection)}
+            sub={`${summary?.ticketsIssued || 0} tickets issued`}
+          />
+          <StatCard
+            icon={Wallet}
+            theme="blue"
+            label="UPI Collection"
+            value={formatCurrency(summary?.upiTotal)}
+            sub="Digital payments"
+          />
+          <StatCard
+            icon={IndianRupee}
+            theme="amber"
+            label="Cash Collection"
+            value={formatCurrency(summary?.cashTotal)}
+            sub="Cash in hand"
+          />
+          <StatCard
+            icon={Receipt}
+            theme="red"
+            label="Total Expenses"
+            value={formatCurrency(summary?.totalExpenses)}
+            sub={`${expenses.length} entries on ${date}`}
+          />
+          <StatCard
+            icon={Ticket}
+            theme="purple"
+            label="Net Cash Handover"
+            value={formatCurrency(summary?.netCashHandover)}
+            sub={`Shift: ${summary?.shift?.status || 'open'}`}
+          />
         </div>
 
         {/* Tabs */}
@@ -198,6 +187,49 @@ export default function BusDetailsPage() {
 
         {activeTab === 'trips' && (
           <div className="space-y-6">
+            {/* Assigned Trips */}
+            <div className="bg-white border border-slate-100 rounded-xl overflow-hidden shadow-card">
+              <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Assigned Trips ({bus?.schedules?.length || 0})
+                </h3>
+              </div>
+              {!bus?.schedules?.length ? (
+                <div className="p-8">
+                  <EmptyState
+                    icon={Clock}
+                    title="No assigned trips"
+                    description="No trips are currently assigned to this bus."
+                  />
+                </div>
+              ) : (
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-100 text-[11px] font-semibold text-slate-500 uppercase">
+                      <th className="px-5 py-3">Trip Name</th>
+                      <th className="px-5 py-3">Start Time</th>
+                      <th className="px-5 py-3">End Time</th>
+                      <th className="px-5 py-3">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {bus.schedules.map((tr) => (
+                      <tr key={tr.id} className="hover:bg-slate-50/50">
+                        <td className="px-5 py-3.5 font-medium text-slate-900">{tr.name}</td>
+                        <td className="px-5 py-3.5 font-mono text-slate-600">{tr.startTime || '—'}</td>
+                        <td className="px-5 py-3.5 font-mono text-slate-600">{tr.endTime || '—'}</td>
+                        <td className="px-5 py-3.5">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-green-50 text-green-700 border border-green-200 capitalize">
+                            {tr.status || 'active'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
             {/* Live Trips */}
             <div className="bg-white border border-slate-100 rounded-xl overflow-hidden shadow-card">
               <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
