@@ -72,6 +72,13 @@ const Bus = sequelize.define('Bus', {
     allowNull: true,
     field: 'display_name',
   },
+  // Business on/off switch set by the owner (device online/offline is `status`)
+  isActive: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: true,
+    field: 'is_active',
+  },
 }, {
   timestamps: true,
   underscored: true,

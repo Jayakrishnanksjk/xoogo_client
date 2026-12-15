@@ -20,6 +20,7 @@ import Ticket from './Ticket.js'
 import Expense from './Expense.js'
 import ShiftSummary from './ShiftSummary.js'
 import BusStaff from './BusStaff.js'
+import TripStopTime from './TripStopTime.js'
 
 // Setup associations
 Group.hasMany(User, {
@@ -138,6 +139,11 @@ BusStaff.belongsTo(Bus, { foreignKey: 'bus_id', as: 'bus' })
 BusStaff.belongsTo(User, { foreignKey: 'user_id', as: 'user', onDelete: 'CASCADE' })
 User.hasMany(BusStaff, { foreignKey: 'user_id', as: 'busAssignments', onDelete: 'CASCADE' })
 
+// Trip timetable (time at each stop)
+Schedule.hasMany(TripStopTime, { foreignKey: 'trip_id', as: 'stopTimes', onDelete: 'CASCADE' })
+TripStopTime.belongsTo(Schedule, { foreignKey: 'trip_id', as: 'trip' })
+TripStopTime.belongsTo(Stop, { foreignKey: 'stop_id', as: 'stop' })
+
 export {
   sequelize,
   User,
@@ -162,4 +168,5 @@ export {
   Expense,
   ShiftSummary,
   BusStaff,
+  TripStopTime,
 }

@@ -14,6 +14,7 @@ import {
   BusStaff,
   Ticket,
   Expense,
+  TripStopTime,
 } from '../models/index.js'
 import { authenticate, requireRole } from '../middleware/auth.js'
 import { generateBusId } from './buses.js'
@@ -111,6 +112,7 @@ router.get('/', withFleet(async (req, res) => {
     include: [
       { model: ScheduleRoute, as: 'scheduleRoutes', include: [{ model: Route, as: 'route', attributes: ['id', 'name'] }] },
       { model: Bus, as: 'buses', attributes: ['id', 'regNumber'], through: { attributes: [] } },
+      { model: TripStopTime, as: 'stopTimes', include: [{ model: Stop, as: 'stop', attributes: ['id', 'name'] }] },
     ],
     order: [['startTime', 'ASC']],
   })
@@ -121,6 +123,16 @@ router.get('/', withFleet(async (req, res) => {
     include: [{ model: BusStaff, as: 'busAssignments', attributes: ['id', 'busId'] }],
     order: [['role', 'ASC'], ['full_name', 'ASC']],
   })
+
+  // Timeline for each trip: saved stop times, else the route's stops without times
+  const routeStopsById = Object.fromEntries(
+    routes.map((r) => [r.id, (formatStops(r.toJSON()).stops || []).map((st) => ({ stopId: st.id, name: st.name, time: null }))])
+  )
+  const timelineFor = (t) => {
+    const saved = (t.stopTimes || []).slice().sort((a, b) => a.sequenceOrder - b.sequenceOrder)
+    if (saved.length) return saved.map((x) => ({ stopId: x.stopId, name: x.stop?.name || '—', time: x.arrivalTime }))
+    return routeStopsById[t.scheduleRoutes?.[0]?.route?.id] || []
+  }
 
   res.json({
     group: { id: g.id, name: g.name, code: g.code },
@@ -134,6 +146,7 @@ router.get('/', withFleet(async (req, res) => {
       status: b.status,
       route: b.route,
       managedBy: b.managedBy,
+      isActive: b.isActive !== false,
       trips: b.schedules,
       staff: b.staffAssignments.filter((a) => a.user).map((a) => ({ ...a.user.toJSON(), assignedRole: a.role })),
     })),
@@ -148,7 +161,9 @@ router.get('/', withFleet(async (req, res) => {
       endTime: t.endTime,
       status: t.status,
       route: t.scheduleRoutes?.[0]?.route || null,
+      owned: t.groupId === g.id,
       buses: (t.buses || []).filter((b) => buses.some((fb) => fb.id === b.id)),
+      stops: timelineFor(t),
     })),
     staff: staff.map((u) => ({ ...u.toJSON(), busIds: (u.busAssignments || []).map((a) => a.busId), busAssignments: undefined })),
   })
@@ -198,6 +213,7 @@ router.post('/buses', withFleet(async (req, res) => {
     routeId,
     busId,
     status: 'offline',
+    isActive: req.body?.isActive !== false,
   })
   res.status(201).json({ bus })
 }))
@@ -211,6 +227,15 @@ router.patch('/buses/:id', withFleet(async (req, res) => {
     if (!(await checkFleetRoute(req, b.routeId || null))) return res.status(400).json({ message: 'Route not found in your fleet.' })
     bus.routeId = b.routeId || null
   }
+  if (b.regNumber !== undefined) {
+    const reg = String(b.regNumber || '').trim().toUpperCase().replace(/\s+/g, '-')
+    if (reg.length < 4) return res.status(400).json({ message: 'Enter the bus registration number.' })
+    if (reg !== bus.regNumber && (await Bus.count({ where: { regNumber: reg } }))) {
+      return res.status(409).json({ message: 'A bus with this registration number already exists.' })
+    }
+    bus.regNumber = reg
+  }
+  if (typeof b.isActive === 'boolean') bus.isActive = b.isActive
   if (b.displayName !== undefined) bus.displayName = String(b.displayName || '').trim() || null
   if (b.busType) bus.busType = String(b.busType).trim()
   if (b.simNumber) bus.simNumber = String(b.simNumber).trim()
@@ -291,6 +316,7 @@ router.post('/trips', withFleet(async (req, res) => {
       { transaction: t }
     )
     await ScheduleRoute.create({ scheduleId: trip.id, routeId, sequenceOrder: 1 }, { transaction: t })
+    await saveStopTimes(trip.id, routeId, req.body?.stopTimes, t)
     for (const bus of buses) {
       await BusSchedule.create({ busId: bus.id, scheduleId: trip.id }, { transaction: t })
       // Give the bus this route if it has none yet (never overwrites an existing route)
@@ -302,6 +328,121 @@ router.post('/trips', withFleet(async (req, res) => {
     await t.rollback().catch(() => {})
     throw err
   }
+}))
+
+// Save the time at each stop. `times` is a list aligned with the route's stop order:
+// [{ stopId, time: 'HH:MM' | null }]. Rows are upserted by position (never deleted).
+async function saveStopTimes(tripId, routeId, times, transaction) {
+  if (!Array.isArray(times) || !times.length) return
+  const route = await Route.findByPk(routeId, { include: routeInclude(), transaction })
+  const raw = route ? route.toJSON() : null
+  if (!raw?.stops?.length) return // legacy routes have no linked stop rows to time
+  const stops = formatStops(raw).stops || []
+  for (let i = 0; i < stops.length; i++) {
+    const entry = times[i] || {}
+    const time = entry.time && timeOk(entry.time) ? entry.time : null
+    const existing = await TripStopTime.findOne({ where: { tripId, sequenceOrder: i + 1 }, transaction })
+    if (existing) await existing.update({ stopId: stops[i].id, arrivalTime: time }, { transaction })
+    else await TripStopTime.create({ tripId, stopId: stops[i].id, sequenceOrder: i + 1, arrivalTime: time }, { transaction })
+  }
+}
+
+// Edit a trip: name, times, timetable, or switch it active / inactive (no deleting)
+router.patch('/trips/:id', withFleet(async (req, res) => {
+  if (ownerOnly(req, res)) return
+  const trip = await Schedule.findOne({
+    where: { id: req.params.id },
+    include: [
+      { model: ScheduleRoute, as: 'scheduleRoutes' },
+      { model: Bus, as: 'buses', attributes: ['id', 'groupId'], through: { attributes: [] } },
+    ],
+  })
+  const inFleet = trip && (trip.groupId === req.fleet.id || (trip.buses || []).some((b) => b.groupId === req.fleet.id))
+  if (!inFleet) return res.status(404).json({ message: 'Trip not found in your fleet.' })
+  const b = req.body || {}
+  if (b.name !== undefined) {
+    const name = String(b.name || '').trim()
+    if (name.length < 2) return res.status(400).json({ message: 'Enter a trip name.' })
+    trip.name = name
+  }
+  if (b.startTime !== undefined) {
+    if (!timeOk(b.startTime)) return res.status(400).json({ message: 'Use HH:MM for times.' })
+    trip.startTime = b.startTime || null
+  }
+  if (b.endTime !== undefined) {
+    if (!timeOk(b.endTime)) return res.status(400).json({ message: 'Use HH:MM for times.' })
+    trip.endTime = b.endTime || null
+  }
+  if (b.status === 'active' || b.status === 'inactive') trip.status = b.status
+  const t = await sequelize.transaction()
+  try {
+    await trip.save({ transaction: t })
+    const routeId = trip.scheduleRoutes?.[0]?.routeId
+    if (routeId && Array.isArray(b.stopTimes)) await saveStopTimes(trip.id, routeId, b.stopTimes, t)
+    await t.commit()
+  } catch (err) {
+    await t.rollback().catch(() => {})
+    throw err
+  }
+  res.json({ trip })
+}))
+
+// "Copy as return trip": the same stops in reverse order. Reuses an existing reverse route if there is one.
+router.post('/routes/:id/reverse', withFleet(async (req, res) => {
+  if (ownerOnly(req, res)) return
+  const ids = await fleetRouteIds(req.fleet.id)
+  if (!ids.includes(req.params.id)) return res.status(404).json({ message: 'Route not found in your fleet.' })
+  const src = await Route.findByPk(req.params.id, { include: routeInclude() })
+  const stops = formatStops(src.toJSON()).stops || []
+  if (stops.length < 2) return res.status(400).json({ message: 'This route has fewer than 2 stops.' })
+  const reversedIds = stops.map((st) => st.id).reverse()
+
+  // Look for an existing fleet route with exactly these stops in this order
+  const candidates = await Route.findAll({ where: { id: { [Op.in]: ids } }, include: routeInclude() })
+  for (const c of candidates) {
+    const cs = formatStops(c.toJSON()).stops || []
+    if (cs.length === reversedIds.length && cs.every((st, i) => st.id === reversedIds[i])) {
+      const plain = formatStops(c.toJSON())
+      return res.json({ route: { id: plain.id, name: plain.name, code: plain.code, owned: plain.groupId === req.fleet.id, stops: plain.stops || [] }, created: false })
+    }
+  }
+
+  const parts = String(src.name).split(/\s+[-–→]\s+/)
+  const name = parts.length === 2 ? `${parts[1]} – ${parts[0]}` : `${stops[stops.length - 1].name} – ${stops[0].name}`
+  const prefix = (req.fleet.code || req.fleet.name || 'FLT').replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase() || 'FLT'
+  const t = await sequelize.transaction()
+  try {
+    const route = await Route.create({ name, code: `${prefix}-${Date.now().toString(36).toUpperCase()}`, status: 'active', groupId: req.fleet.id }, { transaction: t })
+    await createRouteStops(route.id, reversedIds.map((id) => ({ id })), t)
+    await t.commit()
+    const full = await Route.findByPk(route.id, { include: routeInclude() })
+    const plain = formatStops(full.toJSON())
+    res.status(201).json({ route: { id: plain.id, name: plain.name, code: plain.code, owned: true, stops: plain.stops || [] }, created: true })
+  } catch (err) {
+    await t.rollback().catch(() => {})
+    throw err
+  }
+}))
+
+// "Add many stops": match pasted names against the Nool stop database
+router.post('/stops/match', withFleet(async (req, res) => {
+  const names = (Array.isArray(req.body?.names) ? req.body.names : [])
+    .map((n) => String(n || '').trim())
+    .filter(Boolean)
+    .slice(0, 60)
+  const results = []
+  for (const name of names) {
+    let stop = await Stop.findOne({ where: { name: { [Op.iLike]: name } }, attributes: ['id', 'name', 'district'] })
+    if (!stop) {
+      stop = await Stop.findOne({
+        where: { [Op.or]: [{ name: { [Op.iLike]: `${name}%` } }, { nameMl: { [Op.iLike]: name } }] },
+        attributes: ['id', 'name', 'district'],
+        order: [['name', 'ASC']],
+      })
+    }
+    results.push({ input: name, stop: stop ? { id: stop.id, name: stop.name, district: stop.district } : null })
+  }
+  res.json({ results })
 }))
 
 router.post('/trips/:id/buses', withFleet(async (req, res) => {
@@ -472,6 +613,7 @@ router.get('/dashboard', withFleet(async (req, res) => {
       busType: b.busType,
       route: b.route,
       ...perBus[b.id],
+      isActive: b.isActive !== false,
       profit: perBus[b.id].collection - perBus[b.id].expenses,
       active: Boolean(perBus[b.id].lastTicketAt && Date.now() - new Date(perBus[b.id].lastTicketAt) < ACTIVE_MS),
     })),
