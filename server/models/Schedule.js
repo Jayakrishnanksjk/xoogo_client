@@ -32,8 +32,22 @@ const Schedule = sequelize.define('Schedule', {
     type: DataTypes.UUID,
     allowNull: true,
     field: 'group_id',
-  }
+  },
+  // Deletion request from the owner's app: hidden everywhere until superadmin confirms or restores
+  deletedAt: {
+    type: DataTypes.DATE,
+    allowNull: true,
+    field: 'deleted_at',
+  },
+  deletedBy: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    field: 'deleted_by',
+  },
 }, {
+  // Buses/trips marked for deletion are hidden from every normal query.
+  // Use Model.unscoped() to see them (superadmin deletion requests).
+  defaultScope: { where: { deletedAt: null } },
   tableName: 'trips',
   timestamps: true,
   underscored: true,

@@ -72,6 +72,12 @@ const Bus = sequelize.define('Bus', {
     allowNull: true,
     field: 'display_name',
   },
+  // Bus group name shown in the app (e.g. "Kochi Link"). Null = the fleet's name.
+  busGroup: {
+    type: DataTypes.STRING(120),
+    allowNull: true,
+    field: 'bus_group',
+  },
   // Business on/off switch set by the owner (device online/offline is `status`)
   isActive: {
     type: DataTypes.BOOLEAN,
@@ -79,7 +85,21 @@ const Bus = sequelize.define('Bus', {
     defaultValue: true,
     field: 'is_active',
   },
+  // Deletion request from the owner's app: hidden everywhere until superadmin confirms or restores
+  deletedAt: {
+    type: DataTypes.DATE,
+    allowNull: true,
+    field: 'deleted_at',
+  },
+  deletedBy: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    field: 'deleted_by',
+  },
 }, {
+  // Buses/trips marked for deletion are hidden from every normal query.
+  // Use Model.unscoped() to see them (superadmin deletion requests).
+  defaultScope: { where: { deletedAt: null } },
   timestamps: true,
   underscored: true,
 })

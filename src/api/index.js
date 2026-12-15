@@ -113,3 +113,10 @@ export const ownersApi = {
   list: () => api.get('/owners'),
   get: (id, params) => api.get(`/owners/${id}`, { params }),
 }
+
+// ── Deletion requests from the mobile app (superadmin) ──
+export const deletionRequestsApi = {
+  list: () => api.get('/deletion-requests'),
+  restore: (kind, id) => api.post(`/deletion-requests/${kind}/${id}/restore`),
+  confirm: (kind, id) => api.post(`/deletion-requests/${kind}/${id}/confirm`),
+}

@@ -83,7 +83,7 @@ router.post('/', async (req, res) => {
       return res.status(400).json({ message: 'Required fields are missing.' })
     }
 
-    const existing = await Bus.findOne({ where: { regNumber } })
+    const existing = await Bus.unscoped().findOne({ where: { regNumber } })
     if (existing) {
       return res.status(400).json({ message: 'A bus with this registration number already exists.' })
     }
@@ -208,7 +208,7 @@ router.patch('/:id', async (req, res) => {
     } = req.body
 
     if (regNumber && regNumber !== bus.regNumber) {
-      const existing = await Bus.findOne({ where: { regNumber } })
+      const existing = await Bus.unscoped().findOne({ where: { regNumber } })
       if (existing) {
         return res.status(400).json({ message: 'A bus with this registration number already exists.' })
       }

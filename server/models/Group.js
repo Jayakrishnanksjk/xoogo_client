@@ -10,7 +10,7 @@ const Group = sequelize.define('Group', {
   name: {
     type: DataTypes.STRING,
     allowNull: false,
-    unique: true,
+    // Not unique: two owners can run fleets with the same name (scripts/allowSameFleetNames.sql)
   },
   code: {
     type: DataTypes.STRING,

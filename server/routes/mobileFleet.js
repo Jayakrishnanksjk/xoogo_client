@@ -33,6 +33,8 @@ import { createRouteStops, formatStops, routeInclude } from './routes.js'
  *   POST   /staff                  { fullName, phone, role, busIds? }
  *   POST   /buses/:id/staff        { userId }
  *   DELETE /buses/:id/staff/:userId   (removes the assignment link only, never the person)
+ *   POST   /people                { fullName, phone, roles[], busIds?, status? }
+ *   PATCH  /people/:phone         same fields; a role switched off makes that account inactive (never deleted)
  */
 const router = express.Router()
 router.use(authenticate, requireRole('partner', 'manager'))
@@ -77,6 +79,12 @@ const withFleet = (handler) => async (req, res) => {
   }
 }
 
+// Bus group label: stored only when it differs from the fleet name
+const cleanGroup = (v, fleetName) => {
+  const s = String(v || '').trim().slice(0, 120)
+  return !s || s === fleetName ? null : s
+}
+
 async function fleetBus(req, id) {
   return Bus.findOne({ where: { id, groupId: req.fleet.id } })
 }
@@ -84,8 +92,18 @@ async function fleetBus(req, id) {
 // Routes usable by this fleet: its own + shared routes already used by its buses
 async function fleetRouteIds(groupId) {
   const own = await Route.findAll({ where: { groupId }, attributes: ['id'], raw: true })
-  const used = await Bus.findAll({ where: { groupId, routeId: { [Op.ne]: null } }, attributes: ['routeId'], raw: true })
-  return [...new Set([...own.map((r) => r.id), ...used.map((b) => b.routeId)])]
+  const fleetBuses = await Bus.findAll({ where: { groupId }, attributes: ['id', 'routeId'], raw: true })
+  const used = fleetBuses.filter((b) => b.routeId).map((b) => b.routeId)
+  // Routes of trips assigned to this fleet's buses (e.g. by superadmin on the website)
+  let tripRoutes = []
+  if (fleetBuses.length) {
+    const links = await BusSchedule.findAll({ where: { busId: { [Op.in]: fleetBuses.map((b) => b.id) } }, attributes: ['scheduleId'], raw: true })
+    const tripIds = [...new Set(links.map((l) => l.scheduleId))]
+    if (tripIds.length) {
+      tripRoutes = (await ScheduleRoute.findAll({ where: { scheduleId: { [Op.in]: tripIds } }, attributes: ['routeId'], raw: true })).map((r) => r.routeId)
+    }
+  }
+  return [...new Set([...own.map((r) => r.id), ...used, ...tripRoutes])]
 }
 
 // ── overview ────────────────────────────────────────────────
@@ -129,9 +147,12 @@ router.get('/', withFleet(async (req, res) => {
     routes.map((r) => [r.id, (formatStops(r.toJSON()).stops || []).map((st) => ({ stopId: st.id, name: st.name, time: null }))])
   )
   const timelineFor = (t) => {
-    const saved = (t.stopTimes || []).slice().sort((a, b) => a.sequenceOrder - b.sequenceOrder)
+    const routeStops = routeStopsById[t.scheduleRoutes?.[0]?.route?.id] || []
+    let saved = (t.stopTimes || []).slice().sort((a, b) => a.sequenceOrder - b.sequenceOrder)
+    // If the trip's route was changed to a shorter one, older rows past its end are ignored
+    if (routeStops.length) saved = saved.filter((x) => x.sequenceOrder <= routeStops.length)
     if (saved.length) return saved.map((x) => ({ stopId: x.stopId, name: x.stop?.name || '—', time: x.arrivalTime }))
-    return routeStopsById[t.scheduleRoutes?.[0]?.route?.id] || []
+    return routeStops
   }
 
   res.json({
@@ -147,6 +168,7 @@ router.get('/', withFleet(async (req, res) => {
       route: b.route,
       managedBy: b.managedBy,
       isActive: b.isActive !== false,
+      busGroup: b.busGroup || g.name,
       trips: b.schedules,
       staff: b.staffAssignments.filter((a) => a.user).map((a) => ({ ...a.user.toJSON(), assignedRole: a.role })),
     })),
@@ -166,6 +188,8 @@ router.get('/', withFleet(async (req, res) => {
       stops: timelineFor(t),
     })),
     staff: staff.map((u) => ({ ...u.toJSON(), busIds: (u.busAssignments || []).map((a) => a.busId), busAssignments: undefined })),
+    people: await peopleFor(g, req.user.id),
+    me: { id: req.user.id, role: req.user.role, isOwner: g.ownerId === req.user.id },
   })
 }))
 
@@ -174,9 +198,6 @@ router.patch('/group', withFleet(async (req, res) => {
   if (ownerOnly(req, res)) return
   const name = String(req.body?.name || '').trim()
   if (name.length < 2) return res.status(400).json({ message: 'Enter a fleet name.' })
-  if (name !== req.fleet.name && (await Group.count({ where: { name } }))) {
-    return res.status(409).json({ message: 'Another fleet already uses this name.' })
-  }
   req.fleet.name = name
   await req.fleet.save({ fields: ['name'] })
   res.json({ group: { id: req.fleet.id, name: req.fleet.name } })
@@ -196,15 +217,19 @@ router.post('/buses', withFleet(async (req, res) => {
   if (await Bus.count({ where: { regNumber } })) {
     return res.status(409).json({ message: 'A bus with this registration number already exists.' })
   }
+  if (await Bus.unscoped().count({ where: { regNumber } })) {
+    return res.status(409).json({ message: 'A deleted bus with this registration number is waiting for Nool to confirm the deletion. Contact Nool support to restore it.' })
+  }
   const routeId = req.body?.routeId || null
   if (!(await checkFleetRoute(req, routeId))) return res.status(400).json({ message: 'Route not found in your fleet.' })
 
   let busId = generateBusId(regNumber)
-  if (await Bus.count({ where: { busId } })) busId = crypto.randomBytes(3).toString('hex').toUpperCase()
+  if (await Bus.unscoped().count({ where: { busId } })) busId = crypto.randomBytes(3).toString('hex').toUpperCase()
 
   const bus = await Bus.create({
     regNumber,
     displayName: String(req.body?.displayName || '').trim() || null,
+    busGroup: cleanGroup(req.body?.busGroup, req.fleet.name),
     busType: String(req.body?.busType || '').trim() || 'Non-AC',
     simNumber: String(req.body?.simNumber || '').trim() || '-',
     contactName: req.user.full_name,
@@ -230,13 +255,14 @@ router.patch('/buses/:id', withFleet(async (req, res) => {
   if (b.regNumber !== undefined) {
     const reg = String(b.regNumber || '').trim().toUpperCase().replace(/\s+/g, '-')
     if (reg.length < 4) return res.status(400).json({ message: 'Enter the bus registration number.' })
-    if (reg !== bus.regNumber && (await Bus.count({ where: { regNumber: reg } }))) {
+    if (reg !== bus.regNumber && (await Bus.unscoped().count({ where: { regNumber: reg } }))) {
       return res.status(409).json({ message: 'A bus with this registration number already exists.' })
     }
     bus.regNumber = reg
   }
   if (typeof b.isActive === 'boolean') bus.isActive = b.isActive
   if (b.displayName !== undefined) bus.displayName = String(b.displayName || '').trim() || null
+  if (b.busGroup !== undefined) bus.busGroup = cleanGroup(b.busGroup, req.fleet.name)
   if (b.busType) bus.busType = String(b.busType).trim()
   if (b.simNumber) bus.simNumber = String(b.simNumber).trim()
   await bus.save()
@@ -244,6 +270,16 @@ router.patch('/buses/:id', withFleet(async (req, res) => {
 }))
 
 // ── routes & stops ──────────────────────────────────────────
+// Delete a bus from the app = a deletion request. The bus is hidden everywhere at once (app and website),
+// nothing is removed. Superadmin confirms (deletes for good) or restores it on the website.
+router.delete('/buses/:id', withFleet(async (req, res) => {
+  if (ownerOnly(req, res)) return
+  const bus = await fleetBus(req, req.params.id)
+  if (!bus) return res.status(404).json({ message: 'Bus not found in your fleet.' })
+  await bus.update({ deletedAt: new Date(), deletedBy: req.user.id, isActive: false })
+  res.json({ ok: true })
+}))
+
 router.post('/routes', withFleet(async (req, res) => {
   if (ownerOnly(req, res)) return
   const name = String(req.body?.name || '').trim()
@@ -294,6 +330,29 @@ router.get('/stops/search', withFleet(async (req, res) => {
   })
   res.json({ stops })
 }))
+
+// Trips with their stop-by-stop timeline (saved stop times, else the route's stops)
+async function tripTimelines(tripIds) {
+  const trips = await Schedule.findAll({
+    where: { id: { [Op.in]: tripIds } },
+    include: [
+      { model: ScheduleRoute, as: 'scheduleRoutes', include: [{ model: Route, as: 'route', include: routeInclude() }] },
+      { model: TripStopTime, as: 'stopTimes', include: [{ model: Stop, as: 'stop', attributes: ['id', 'name'] }] },
+    ],
+    order: [['startTime', 'ASC']],
+  })
+  return trips.map((t) => {
+    const route = t.scheduleRoutes?.[0]?.route
+    const routeStops = route ? (formatStops(route.toJSON()).stops || []).map((st) => ({ stopId: st.id, name: st.name, time: null })) : []
+    let saved = (t.stopTimes || []).slice().sort((a, b) => a.sequenceOrder - b.sequenceOrder)
+    if (routeStops.length) saved = saved.filter((x) => x.sequenceOrder <= routeStops.length)
+    const stops = saved.length ? saved.map((x) => ({ stopId: x.stopId, name: x.stop?.name || '—', time: x.arrivalTime })) : routeStops
+    return {
+      id: t.id, name: t.name, startTime: t.startTime, endTime: t.endTime, status: t.status,
+      route: route ? { id: route.id, name: route.name } : null, stops,
+    }
+  })
+}
 
 // ── trips ───────────────────────────────────────────────────
 const timeOk = (v) => !v || /^([01]?\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(String(v))
@@ -374,10 +433,21 @@ router.patch('/trips/:id', withFleet(async (req, res) => {
     trip.endTime = b.endTime || null
   }
   if (b.status === 'active' || b.status === 'inactive') trip.status = b.status
+  // Moving the trip to another route of this fleet (its stops changed)
+  let newRouteId = null
+  if (b.routeId && b.routeId !== trip.scheduleRoutes?.[0]?.routeId) {
+    if (!(await checkFleetRoute(req, b.routeId))) return res.status(400).json({ message: 'Route not found in your fleet.' })
+    newRouteId = b.routeId
+  }
   const t = await sequelize.transaction()
   try {
     await trip.save({ transaction: t })
-    const routeId = trip.scheduleRoutes?.[0]?.routeId
+    if (newRouteId) {
+      const link = trip.scheduleRoutes?.[0]
+      if (link) await link.update({ routeId: newRouteId }, { transaction: t })
+      else await ScheduleRoute.create({ scheduleId: trip.id, routeId: newRouteId, sequenceOrder: 1 }, { transaction: t })
+    }
+    const routeId = newRouteId || trip.scheduleRoutes?.[0]?.routeId
     if (routeId && Array.isArray(b.stopTimes)) await saveStopTimes(trip.id, routeId, b.stopTimes, t)
     await t.commit()
   } catch (err) {
@@ -385,6 +455,32 @@ router.patch('/trips/:id', withFleet(async (req, res) => {
     throw err
   }
   res.json({ trip })
+}))
+
+// Delete a trip from the app. With ?busId= and other buses on the trip, it is only taken off that bus.
+// Otherwise it becomes a deletion request: hidden at once, superadmin confirms or restores it on the website.
+router.delete('/trips/:id', withFleet(async (req, res) => {
+  if (ownerOnly(req, res)) return
+  const trip = await Schedule.findOne({
+    where: { id: req.params.id },
+    include: [{ model: Bus, as: 'buses', attributes: ['id', 'groupId'], through: { attributes: [] } }],
+  })
+  const fleetBuses = (trip?.buses || []).filter((b) => b.groupId === req.fleet.id)
+  if (!trip || (trip.groupId !== req.fleet.id && !fleetBuses.length)) return res.status(404).json({ message: 'Trip not found in your fleet.' })
+  const busId = req.query.busId
+  const otherBuses = (trip.buses || []).filter((b) => b.id !== busId)
+  if (busId && otherBuses.length) {
+    if (!fleetBuses.some((b) => b.id === busId)) return res.status(404).json({ message: 'Bus not found on this trip.' })
+    await BusSchedule.destroy({ where: { busId, scheduleId: trip.id } }) // link only
+    return res.json({ ok: true, removedFromBus: true })
+  }
+  if (trip.groupId !== req.fleet.id) {
+    // A shared trip set up by Nool: only take it off this fleet's buses
+    await BusSchedule.destroy({ where: { scheduleId: trip.id, busId: { [Op.in]: fleetBuses.map((b) => b.id) } } })
+    return res.json({ ok: true, removedFromBus: true })
+  }
+  await trip.update({ deletedAt: new Date(), deletedBy: req.user.id })
+  res.json({ ok: true, deleted: true })
 }))
 
 // "Copy as return trip": the same stops in reverse order. Reuses an existing reverse route if there is one.
@@ -519,6 +615,181 @@ router.delete('/buses/:id/staff/:userId', withFleet(async (req, res) => {
   res.json({ ok: true })
 }))
 
+// ── people (staff page) ─────────────────────────────────────
+// A "person" is every account in this fleet with the same mobile number: one user row per role
+// (that is how phone login offers a role picker). Roles are switched on/off with the row's
+// status — rows are never deleted.
+const PEOPLE_ROLES = ['partner', ...STAFF_ROLES]
+
+async function fleetUserRows(g) {
+  return User.findAll({
+    where: {
+      role: { [Op.in]: PEOPLE_ROLES },
+      [Op.or]: [{ group_id: g.id }, ...(g.ownerId ? [{ id: g.ownerId }] : [])],
+    },
+    attributes: PERSON,
+    include: [{ model: BusStaff, as: 'busAssignments', attributes: ['busId'] }],
+    order: [['full_name', 'ASC']],
+  })
+}
+
+async function peopleFor(g, meId) {
+  const rows = await fleetUserRows(g)
+  const byPhone = new Map()
+  for (const u of rows) {
+    const key = normalizePhone(u.phone) || u.id
+    if (!byPhone.has(key)) byPhone.set(key, [])
+    byPhone.get(key).push(u)
+  }
+  const people = []
+  for (const [key, list] of byPhone) {
+    const active = list.filter((u) => u.status === 'active')
+    const main = active[0] || list[0]
+    const shown = active.length ? active : list
+    const busIds = [...new Set(shown.filter((u) => STAFF_ROLES.includes(u.role)).flatMap((u) => (u.busAssignments || []).map((a) => a.busId)))]
+    const managed = [...new Set(shown.filter((u) => u.role === 'manager').flatMap((u) => (u.busAssignments || []).map((a) => a.busId)))]
+    people.push({
+      key,
+      fullName: main.full_name,
+      phone: key.length === 10 ? key : main.phone,
+      status: active.length ? 'active' : 'inactive',
+      roles: [...new Set((active.length ? active : list).map((u) => u.role))].sort(
+        (a, b) => PEOPLE_ROLES.indexOf(a) - PEOPLE_ROLES.indexOf(b)
+      ),
+      accounts: list.map((u) => ({ id: u.id, role: u.role, status: u.status })),
+      primary: list.some((u) => u.id === g.ownerId),
+      isMe: list.some((u) => u.id === meId),
+      busIds,
+      managedBusIds: managed,
+    })
+  }
+  // primary partner first, then active people, then by name
+  people.sort((a, b) => (b.primary - a.primary) || (a.status === b.status ? 0 : a.status === 'active' ? -1 : 1) || a.fullName.localeCompare(b.fullName))
+  return people
+}
+
+// Link a staff row to exactly these buses (adds missing links, removes extra links — links only)
+async function syncBusLinks(req, user, busIds) {
+  const wanted = new Set(busIds)
+  const current = await BusStaff.findAll({ where: { userId: user.id } })
+  for (const link of current) {
+    if (!wanted.has(link.busId)) {
+      const bus = await fleetBus(req, link.busId)
+      if (!bus) continue // a bus outside this fleet: leave it alone
+      await BusStaff.destroy({ where: { busId: bus.id, userId: user.id } })
+      if (bus.managedBy === user.id) await bus.update({ managedBy: null })
+    }
+  }
+  const buses = wanted.size ? await Bus.findAll({ where: { id: { [Op.in]: [...wanted] }, groupId: req.fleet.id } }) : []
+  for (const bus of buses) await assign(bus, user)
+}
+
+function readPersonBody(body) {
+  const b = body || {}
+  return {
+    fullName: b.fullName !== undefined ? String(b.fullName || '').trim() : undefined,
+    phone: b.phone !== undefined ? normalizePhone(b.phone) : undefined,
+    roles: Array.isArray(b.roles) ? [...new Set(b.roles.map((r) => String(r).toLowerCase()))] : undefined,
+    busIds: Array.isArray(b.busIds) ? b.busIds.map(String) : undefined,
+    status: b.status === 'inactive' ? 'inactive' : b.status === 'active' ? 'active' : undefined,
+  }
+}
+
+async function savePerson(req, res, existingKey) {
+  const g = req.fleet
+  const input = readPersonBody(req.body)
+  const rows = await fleetUserRows(g)
+  const mine = existingKey ? rows.filter((u) => (normalizePhone(u.phone) || u.id) === existingKey) : []
+  if (existingKey && !mine.length) return res.status(404).json({ message: 'Person not found in your fleet.' })
+  const isPrimary = mine.some((u) => u.id === g.ownerId)
+
+  const fullName = input.fullName ?? mine[0]?.full_name ?? ''
+  const phone = input.phone ?? existingKey
+  if (fullName.length < 2) return res.status(400).json({ message: 'Enter the person’s name.' })
+  if (!phone || phone.length !== 10) return res.status(400).json({ message: 'Enter a valid 10-digit mobile number.' })
+
+  const currentRoles = mine.filter((u) => u.status === 'active').map((u) => u.role)
+  let roles = input.roles ?? currentRoles
+  if (roles.some((r) => !PEOPLE_ROLES.includes(r))) return res.status(400).json({ message: 'Unknown role.' })
+  if (isPrimary && !roles.includes('partner')) roles = ['partner', ...roles] // the primary partner always stays a partner
+  if (!roles.length) return res.status(400).json({ message: 'Select at least one role.' })
+
+  let status = input.status ?? (existingKey ? (currentRoles.length ? 'active' : 'inactive') : 'active')
+  if (status === 'inactive' && (isPrimary || mine.some((u) => u.id === req.user.id))) {
+    return res.status(400).json({ message: isPrimary ? 'The primary partner can’t be made inactive.' : 'You can’t make yourself inactive.' })
+  }
+
+  if (phone !== existingKey) {
+    // New number (or number change): it must not already be someone else in this fleet
+    const clash = rows.find((u) => normalizePhone(u.phone) === phone)
+    if (clash) return res.status(409).json({ message: `${clash.full_name} already uses this number in your fleet. Edit them instead.` })
+    if (isPrimary) return res.status(400).json({ message: 'The primary partner’s number is their login and can’t be changed here.' })
+  }
+
+  const t = await sequelize.transaction()
+  try {
+    const byRole = Object.fromEntries(mine.map((u) => [u.role, u]))
+    for (const role of PEOPLE_ROLES) {
+      let row = byRole[role]
+      const on = roles.includes(role)
+      if (on) {
+        const rowStatus = status
+        if (row) {
+          await row.update({ full_name: fullName, phone, status: rowStatus }, { transaction: t })
+        } else {
+          row = await User.create(
+            {
+              full_name: fullName,
+              email: `${phone}.${role}.${crypto.randomBytes(3).toString('hex')}@mobile.noolweb.app`,
+              phone,
+              // Sign-in is phone + OTP; this password is never used.
+              password: crypto.randomBytes(18).toString('base64url'),
+              role,
+              status: rowStatus,
+              group_id: g.id,
+            },
+            { transaction: t }
+          )
+        }
+        byRole[role] = row
+      } else if (row) {
+        // Role switched off: keep the account, just make it inactive
+        if (row.id === g.ownerId) continue
+        await row.update({ full_name: fullName, phone, status: 'inactive' }, { transaction: t })
+      }
+    }
+    await t.commit()
+
+    // Bus links for staff roles (links only; tickets and history are untouched)
+    if (input.busIds !== undefined || input.roles !== undefined || input.status !== undefined) {
+      const busIds = input.busIds ?? [...new Set(mine.flatMap((u) => (u.busAssignments || []).map((a) => a.busId)))]
+      for (const role of STAFF_ROLES) {
+        const row = byRole[role]
+        if (!row) continue
+        // An inactive person keeps their bus links (hidden until they're active again);
+        // a role that was switched off loses its links.
+        if (status === 'inactive' && roles.includes(role)) continue
+        await syncBusLinks(req, row, roles.includes(role) ? busIds : [])
+      }
+    }
+  } catch (err) {
+    await t.rollback().catch(() => {})
+    throw err
+  }
+  const people = await peopleFor(g, req.user.id)
+  res.status(existingKey ? 200 : 201).json({ person: people.find((p) => p.key === phone) || null })
+}
+
+router.post('/people', withFleet(async (req, res) => {
+  if (ownerOnly(req, res)) return
+  return savePerson(req, res, null)
+}))
+
+router.patch('/people/:key', withFleet(async (req, res) => {
+  if (ownerOnly(req, res)) return
+  return savePerson(req, res, normalizePhone(req.params.key) || req.params.key)
+}))
+
 // ── dashboard (owner / manager) ─────────────────────────────
 // Days are India days (IST), so early-morning tickets count on the right date.
 const IST_OFFSET_MS = 330 * 60 * 1000
@@ -551,7 +822,7 @@ router.get('/dashboard', withFleet(async (req, res) => {
     ? await Promise.all([
         Ticket.findAll({
           where: { busId: { [Op.in]: busIds }, paymentStatus: 'paid', issuedAt: { [Op.between]: [windowStart, end] } },
-          attributes: ['busId', 'fareAmount', 'paymentMethod', 'passengerCount', 'issuedAt'],
+          attributes: ['busId', 'tripId', 'fareAmount', 'paymentMethod', 'passengerCount', 'issuedAt'],
           raw: true,
         }),
         Expense.findAll({
@@ -562,8 +833,8 @@ router.get('/dashboard', withFleet(async (req, res) => {
       ])
     : [[], []]
 
-  const blank = () => ({ collection: 0, cash: 0, upi: 0, tickets: 0, passengers: 0, expenses: 0 })
-  const perBus = Object.fromEntries(busIds.map((id) => [id, { ...blank(), lastTicketAt: null }]))
+  const blank = () => ({ collection: 0, cash: 0, upi: 0, tickets: 0, passengers: 0, expenses: 0, upiTickets: 0, cashTickets: 0 })
+  const perBus = Object.fromEntries(busIds.map((id) => [id, { ...blank(), lastTicketAt: null, tripIds: new Set() }]))
   const perDay = Object.fromEntries(days.map((d) => [d, blank()]))
 
   for (const t of tickets) {
@@ -573,6 +844,7 @@ router.get('/dashboard', withFleet(async (req, res) => {
     if (pd) {
       pd.collection += amt
       pd[t.paymentMethod === 'upi' ? 'upi' : 'cash'] += amt
+      pd[t.paymentMethod === 'upi' ? 'upiTickets' : 'cashTickets'] += 1
       pd.tickets += 1
       pd.passengers += t.passengerCount || 1
     }
@@ -580,6 +852,8 @@ router.get('/dashboard', withFleet(async (req, res) => {
       const b = perBus[t.busId]
       b.collection += amt
       b[t.paymentMethod === 'upi' ? 'upi' : 'cash'] += amt
+      b[t.paymentMethod === 'upi' ? 'upiTickets' : 'cashTickets'] += 1
+      if (t.tripId) b.tripIds.add(t.tripId)
       b.tickets += 1
       b.passengers += t.passengerCount || 1
       if (!b.lastTicketAt || new Date(t.issuedAt) > new Date(b.lastTicketAt)) b.lastTicketAt = t.issuedAt
@@ -613,6 +887,9 @@ router.get('/dashboard', withFleet(async (req, res) => {
       busType: b.busType,
       route: b.route,
       ...perBus[b.id],
+      tripIds: undefined,
+      trips: perBus[b.id].tripIds.size,
+      busGroup: b.busGroup || req.fleet.name,
       isActive: b.isActive !== false,
       profit: perBus[b.id].collection - perBus[b.id].expenses,
       active: Boolean(perBus[b.id].lastTicketAt && Date.now() - new Date(perBus[b.id].lastTicketAt) < ACTIVE_MS),
@@ -644,13 +921,47 @@ router.get('/buses/:id/tickets', withFleet(async (req, res) => {
       { model: User, as: 'issuer', attributes: ['id', 'full_name'] },
     ],
     order: [['issuedAt', 'DESC']],
-    limit: 500,
+    limit: 5000,
   })
+
+  // Trips of this bus (assigned, plus any it sold tickets on today) with their stop timelines
+  const links = await BusSchedule.findAll({ where: { busId: bus.id }, attributes: ['scheduleId'], raw: true })
+  const tripIds = [...new Set([...links.map((l) => l.scheduleId), ...tickets.map((t) => t.tripId).filter(Boolean)])]
+  const trips = tripIds.length ? await tripTimelines(tripIds) : []
+
+  // Staff assigned to this bus
+  const staffLinks = await BusStaff.findAll({
+    where: { busId: bus.id },
+    include: [{ model: User, as: 'user', attributes: ['id', 'full_name', 'phone', 'role', 'status'] }],
+  })
+  const staff = staffLinks
+    .filter((l) => l.user && l.user.status === 'active')
+    .map((l) => ({ id: l.user.id, fullName: l.user.full_name, phone: l.user.phone, role: l.user.role }))
+
+  const expenses = await Expense.findAll({
+    where: { busId: bus.id, recordedAt: { [Op.between]: [start, end] } },
+    include: [{ model: User, as: 'recorder', attributes: ['id', 'full_name'] }],
+    order: [['recordedAt', 'DESC']],
+  })
+
   res.json({
     date,
-    bus: { id: bus.id, regNumber: bus.regNumber, displayName: bus.displayName },
+    bus: {
+      id: bus.id, busId: bus.busId, regNumber: bus.regNumber, displayName: bus.displayName,
+      busGroup: bus.busGroup || req.fleet.name, isActive: bus.isActive !== false, status: bus.status,
+    },
+    trips,
+    staff,
+    expenses: expenses.map((e) => ({
+      id: e.id, category: e.category, amount: num(e.amount), notes: e.notes,
+      recordedAt: e.recordedAt, recordedBy: e.recorder?.full_name || null,
+    })),
     tickets: tickets.map((t) => ({
       id: t.id,
+      tripId: t.tripId,
+      fromStopId: t.fromStopId,
+      toStopId: t.toStopId,
+      issuedById: t.issuedBy,
       ticketCode: t.ticketCode,
       from: t.fromStop?.name || '—',
       to: t.toStop?.name || '—',
@@ -666,19 +977,44 @@ router.get('/buses/:id/tickets', withFleet(async (req, res) => {
 }))
 
 // Owner / manager records an expense for a bus
-const EXPENSE_CATEGORIES = ['fuel', 'maintenance', 'batta', 'toll', 'other']
+const EXPENSE_CATEGORIES = ['fuel', 'maintenance', 'batta', 'toll', 'other', 'salary']
 router.post('/expenses', withFleet(async (req, res) => {
-  const bus = await fleetBus(req, req.body?.busId)
-  if (!bus) return res.status(404).json({ message: 'Choose a bus from your fleet.' })
   const amount = num(req.body?.amount)
   if (!(amount > 0)) return res.status(400).json({ message: 'Enter an amount.' })
   const category = EXPENSE_CATEGORIES.includes(req.body?.category) ? req.body.category : 'other'
+  const notes = String(req.body?.notes || '').trim() || null
+  // "All buses": the amount is shared equally across the fleet's active buses
+  if (req.body?.busId === 'all') {
+    const buses = await Bus.findAll({ where: { groupId: req.fleet.id, isActive: true }, order: [['regNumber', 'ASC']] })
+    if (!buses.length) return res.status(400).json({ message: 'Add a bus first.' })
+    const paise = Math.round(amount * 100)
+    const share = Math.floor(paise / buses.length)
+    const created = []
+    const t = await sequelize.transaction()
+    try {
+      for (let i = 0; i < buses.length; i++) {
+        const part = (share + (i < paise - share * buses.length ? 1 : 0)) / 100
+        created.push(await Expense.create({
+          busId: buses[i].id, tripId: null, category, amount: part,
+          notes: notes ? `${notes} (shared)` : 'Shared across all buses',
+          recordedBy: req.user.id, recordedAt: new Date(),
+        }, { transaction: t }))
+      }
+      await t.commit()
+    } catch (err) {
+      await t.rollback().catch(() => {})
+      throw err
+    }
+    return res.status(201).json({ expenses: created })
+  }
+  const bus = await fleetBus(req, req.body?.busId)
+  if (!bus) return res.status(404).json({ message: 'Choose a bus from your fleet.' })
   const expense = await Expense.create({
     busId: bus.id,
     tripId: null,
     category,
     amount,
-    notes: String(req.body?.notes || '').trim() || null,
+    notes,
     recordedBy: req.user.id,
     recordedAt: new Date(),
   })

@@ -24,6 +24,7 @@ import reportRoutes from './routes/reports.js'
 import ownerRoutes from './routes/owners.js'
 import mobileAuthRoutes from './routes/mobileAuth.js'
 import mobileFleetRoutes from './routes/mobileFleet.js'
+import deletionRequestRoutes from './routes/deletionRequests.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -83,6 +84,7 @@ app.use('/api/expenses', expenseRoutes)
 app.use('/api/shifts', shiftRoutes)
 app.use('/api/reports', reportRoutes)
 app.use('/api/owners', ownerRoutes)
+app.use('/api/deletion-requests', deletionRequestRoutes)
 
 // Health Check Endpoint
 app.get('/api/health', (req, res) => {

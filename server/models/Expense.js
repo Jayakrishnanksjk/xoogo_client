@@ -18,7 +18,7 @@ const Expense = sequelize.define('Expense', {
     field: 'trip_id',
   },
   category: {
-    type: DataTypes.ENUM('fuel', 'maintenance', 'batta', 'toll', 'other'),
+    type: DataTypes.ENUM('fuel', 'maintenance', 'batta', 'toll', 'other', 'salary'),
     defaultValue: 'other',
     allowNull: false,
   },

@@ -2,7 +2,8 @@ import express from 'express'
 import crypto from 'crypto'
 import jwt from 'jsonwebtoken'
 import { Op } from 'sequelize'
-import { sequelize, User, Group } from '../models/index.js'
+import { sequelize, User, Group, Bus, BusStaff } from '../models/index.js'
+import { authenticate } from '../middleware/auth.js'
 
 /**
  * Mobile app login — phone + OTP.
@@ -69,8 +70,10 @@ function secret() {
   return process.env.JWT_SECRET
 }
 
+// App sessions last 90 days and are renewed every time the app opens (POST /refresh),
+// so people stay logged in until they log out. Inactive accounts are refused on refresh.
 const signSession = (user) =>
-  jwt.sign({ id: user.id, role: user.role }, secret(), { expiresIn: process.env.JWT_EXPIRES_IN || '7d' })
+  jwt.sign({ id: user.id, role: user.role }, secret(), { expiresIn: process.env.MOBILE_SESSION_EXPIRES_IN || '90d' })
 
 const signStep = (phone, purpose) => jwt.sign({ phone, purpose }, secret(), { expiresIn: '15m' })
 
@@ -91,6 +94,8 @@ async function accountsForPhone(p10) {
   })
 }
 
+const isPlaceholderEmail = (e) => !e || /@mobile\.noolweb\.app$/i.test(String(e))
+
 function publicUser(user) {
   const u = user.toJSON()
   return {
@@ -98,6 +103,8 @@ function publicUser(user) {
     full_name: u.full_name,
     name: u.full_name,
     email: u.email,
+    // Accounts made in the app get a placeholder login email; only a real one is shown
+    contactEmail: isPlaceholderEmail(u.email) ? null : u.email,
     phone: u.phone,
     role: u.role,
     roleLabel: ROLE_LABELS[u.role] || u.role,
@@ -187,14 +194,8 @@ router.post('/register', async (req, res) => {
       return fail(res, 409, 'This number is already registered. Please log in again.')
     }
 
-    // Group names are unique — add the last 4 digits if the name is taken
-    let groupName = fleetName
-    if (await Group.count({ where: { name: groupName }, transaction: t })) {
-      groupName = `${fleetName} (${step.phone.slice(-4)})`
-    }
-    if (await Group.count({ where: { name: groupName }, transaction: t })) {
-      groupName = `${fleetName} (${crypto.randomBytes(2).toString('hex')})`
-    }
+    // The fleet keeps exactly the name the owner typed (fleet names don't have to be unique)
+    const groupName = fleetName
 
     const group = await Group.create(
       { name: groupName, description: 'Created from the mobile app', status: 'active' },
@@ -234,6 +235,76 @@ router.post('/register', async (req, res) => {
     console.error('Mobile register error:', err)
     fail(res, 500, 'Could not create your account. Please try again.')
   }
+})
+
+// ── account (signed in) ─────────────────────────────────────
+// Edit profile: name (on every account with this number) and an optional contact email
+router.patch('/me', authenticate, async (req, res) => {
+  const me = req.user
+  const fullName = req.body?.fullName !== undefined ? String(req.body.fullName || '').trim() : undefined
+  const emailIn = req.body?.email !== undefined ? String(req.body.email || '').trim().toLowerCase() : undefined
+  if (fullName !== undefined && fullName.length < 2) return fail(res, 400, 'Enter your name.')
+  if (emailIn && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailIn)) return fail(res, 400, 'Enter a valid email address.')
+  if (emailIn && emailIn !== me.email && (await User.count({ where: { email: emailIn } }))) {
+    return fail(res, 409, 'This email is already used by another account.')
+  }
+  const p10 = normalizePhone(me.phone)
+  const t = await sequelize.transaction()
+  try {
+    if (fullName !== undefined && p10.length === 10) {
+      await User.update({ full_name: fullName }, { where: { phone: { [Op.in]: phoneVariants(p10) } }, transaction: t })
+    } else if (fullName !== undefined) {
+      me.full_name = fullName
+    }
+    if (emailIn !== undefined) {
+      // Empty = remove the contact email (a placeholder login email is kept, as email is required)
+      me.email = emailIn || `${p10 || me.id}.${me.role}.${crypto.randomBytes(3).toString('hex')}@mobile.noolweb.app`
+    }
+    if (fullName !== undefined) me.full_name = fullName
+    await me.save({ transaction: t })
+    await t.commit()
+  } catch (err) {
+    await t.rollback().catch(() => {})
+    throw err
+  }
+  const fresh = await User.findByPk(me.id, { include: [{ model: Group, as: 'group', attributes: ['id', 'name', 'status'] }] })
+  res.json({ user: publicUser(fresh) })
+})
+
+// All roles this mobile number has (for "Switch role")
+router.get('/accounts', authenticate, async (req, res) => {
+  const p10 = normalizePhone(req.user.phone)
+  const list = p10.length === 10 ? await accountsForPhone(p10) : [req.user]
+  const ids = list.map((u) => u.id)
+  const [managed, links] = await Promise.all([
+    Bus.findAll({ where: { managedBy: { [Op.in]: ids } }, attributes: ['id', 'regNumber', 'managedBy'], raw: true }),
+    BusStaff.findAll({ where: { userId: { [Op.in]: ids } }, include: [{ model: Bus, as: 'bus', attributes: ['id', 'regNumber'] }] }),
+  ])
+  res.json({
+    currentId: req.user.id,
+    accounts: list.map((u) => ({
+      ...publicUser(u),
+      managedBuses: managed.filter((b) => b.managedBy === u.id).map((b) => b.regNumber),
+      buses: links.filter((l) => l.userId === u.id && l.bus).map((l) => l.bus.regNumber),
+    })),
+  })
+})
+
+// Switch to another role on the same number (no OTP needed – already signed in on this phone)
+router.post('/switch', authenticate, async (req, res) => {
+  const p10 = normalizePhone(req.user.phone)
+  const list = p10.length === 10 ? await accountsForPhone(p10) : []
+  const target = list.find((u) => u.id === req.body?.userId)
+  if (!target) return fail(res, 404, 'That role is not available for your number.')
+  return completeLogin(target, res)
+})
+
+// Renew the session when the app opens (keeps the user logged in)
+router.post('/refresh', authenticate, async (req, res) => {
+  const user = req.user
+  user.last_login_at = new Date()
+  await user.save({ fields: ['last_login_at'] }).catch(() => {})
+  res.json({ status: 'ok', token: signSession(user), user: publicUser(user) })
 })
 
 export default router
