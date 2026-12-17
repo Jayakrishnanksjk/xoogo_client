@@ -1,6 +1,7 @@
 import express from 'express'
 import { Op } from 'sequelize'
-import { Bus, Group, Route, Schedule, BusSchedule, User, BusStaff } from '../models/index.js'
+import { Bus, Group, Route, Schedule, BusSchedule, User, BusStaff, ScheduleRoute, TripStopTime, Stop } from '../models/index.js'
+import { formatStops, routeInclude } from './routes.js'
 import { authenticate } from '../middleware/auth.js'
 
 export function generateBusId(regNumber) {
@@ -174,7 +175,35 @@ router.get('/:id', async (req, res) => {
       console.error('Get bus assigned staff error:', assignErr.message)
     }
 
-    res.json({ ...bus.toJSON(), staff, assignedStaff })
+    // First and last stop of each assigned trip (saved stop times, else the trip's route)
+    const plainBus = bus.toJSON()
+    try {
+      const ids = (plainBus.schedules || []).map((s) => s.id)
+      if (ids.length) {
+        const trips = await Schedule.findAll({
+          where: { id: { [Op.in]: ids } },
+          attributes: ['id'],
+          include: [
+            { model: ScheduleRoute, as: 'scheduleRoutes', include: [{ model: Route, as: 'route', include: routeInclude() }] },
+            { model: TripStopTime, as: 'stopTimes', include: [{ model: Stop, as: 'stop', attributes: ['id', 'name'] }] },
+          ],
+        })
+        const ends = new Map()
+        for (const t of trips) {
+          const route = t.scheduleRoutes?.[0]?.route
+          const routeStops = route ? (formatStops(route.toJSON()).stops || []).map((st) => st.name) : []
+          let saved = (t.stopTimes || []).slice().sort((a, b) => a.sequenceOrder - b.sequenceOrder)
+          if (routeStops.length) saved = saved.filter((x) => x.sequenceOrder <= routeStops.length)
+          const names = (saved.length ? saved.map((x) => x.stop?.name) : routeStops).filter(Boolean)
+          if (names.length) ends.set(t.id, { fromStop: names[0], toStop: names[names.length - 1] })
+        }
+        plainBus.schedules = plainBus.schedules.map((s) => ({ ...s, ...(ends.get(s.id) || {}) }))
+      }
+    } catch (endsErr) {
+      console.error('Get bus trip stops error:', endsErr.message)
+    }
+
+    res.json({ ...plainBus, staff, assignedStaff })
   } catch (error) {
     console.error('Get bus error:', error)
     res.status(500).json({ message: 'Internal server error.' })

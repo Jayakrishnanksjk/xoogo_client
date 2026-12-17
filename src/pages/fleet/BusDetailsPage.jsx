@@ -384,7 +384,18 @@ export default function BusDetailsPage() {
                   rows={schedules}
                   renderRow={(tr) => (
                     <tr key={tr.id} className="hover:bg-slate-50/60">
-                      <td className="px-5 py-3 font-medium text-slate-900">{tr.name}</td>
+                      <td className="px-5 py-3">
+                        {tr.fromStop && tr.toStop ? (
+                          <>
+                            <p className="font-medium text-slate-900">
+                              {tr.fromStop} <span className="text-slate-400">→</span> {tr.toStop}
+                            </p>
+                            {tr.name && <p className="text-xs text-slate-500 mt-0.5">{tr.name}</p>}
+                          </>
+                        ) : (
+                          <span className="font-medium text-slate-900">{tr.name}</span>
+                        )}
+                      </td>
                       <td className="px-5 py-3 text-slate-600 tabular-nums">{fmtTime(tr.startTime)}</td>
                       <td className="px-5 py-3 text-slate-600 tabular-nums">{fmtTime(tr.endTime)}</td>
                       <td className="px-5 py-3">
