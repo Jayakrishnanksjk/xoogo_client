@@ -61,7 +61,18 @@ const Stop = sequelize.define('Stop', {
     type: DataTypes.UUID,
     allowNull: true,
     field: 'route_id',
-  }
+  },
+  // Set when this stop was merged into another (a duplicate / misspelling). Never deleted.
+  mergedIntoId: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    field: 'merged_into_id',
+  },
+  mergedAt: {
+    type: DataTypes.DATE,
+    allowNull: true,
+    field: 'merged_at',
+  },
 }, {
   timestamps: true,
   underscored: true,

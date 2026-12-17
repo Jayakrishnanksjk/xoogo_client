@@ -75,7 +75,7 @@ export function CombineStopsModal({ open, onClose, masterData, onSave }) {
       <form onSubmit={handleSubmit} className="flex flex-col h-[70vh]">
         <div className="mb-4">
           <p className="text-sm text-slate-600 mb-3">
-            Select a <strong>Primary Stop</strong> (the one to keep) and one or more <strong>Duplicate Stops</strong> (to merge and delete). All route assignments will be transferred to the primary stop.
+            Select a <strong>Primary Stop</strong> (the one to keep) and one or more <strong>Duplicate Stops</strong> (to merge into it). Routes, trip stops and tickets move to the primary stop. Duplicates are hidden, not deleted, and the merge can be undone from the Corrections tab.
             <br/><span className="text-xs text-slate-500">By default, only exact name duplicates are shown. Search to find similar names (e.g. "Aluva" and "Aluva Bus Stand").</span>
           </p>
           <input

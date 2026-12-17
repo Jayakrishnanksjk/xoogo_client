@@ -4,6 +4,7 @@ import { parse } from 'csv-parse/sync'
 import { Op } from 'sequelize'
 import { Route, Stop, RouteStop, State, District, sequelize } from '../models/index.js'
 import { authenticate } from '../middleware/auth.js'
+import { confidentMatch, forgetStopIndex } from '../lib/stopNames.js'
 
 const router = express.Router()
 const upload = multer({ storage: multer.memoryStorage() })
@@ -48,10 +49,17 @@ function parseTextFormat(text) {
 async function findOrCreateStop(name, nameMl, latitude, longitude, district, state, transaction) {
   const trimmed = (name || '').trim()
   if (!trimmed) return null
-  const existing = await Stop.findOne({
+  let existing = await Stop.findOne({
     where: sequelize.where(sequelize.fn('LOWER', sequelize.col('name')), trimmed.toLowerCase()),
     transaction,
   })
+  // a misspelling that was merged -> use the stop it was merged into
+  if (existing?.mergedIntoId) existing = (await Stop.findByPk(existing.mergedIntoId, { transaction })) || existing
+  // same name spelled differently ("Palarivatom") -> reuse the existing stop instead of a duplicate
+  if (!existing) {
+    const match = await confidentMatch(trimmed).catch(() => null)
+    if (match) existing = await Stop.findByPk(match.id, { transaction })
+  }
   if (existing) {
     let needSave = false
     if (nameMl && !existing.nameMl) { existing.nameMl = nameMl; needSave = true }
@@ -60,6 +68,7 @@ async function findOrCreateStop(name, nameMl, latitude, longitude, district, sta
     if (needSave) await existing.save({ transaction })
     return existing
   }
+  forgetStopIndex()
   return await Stop.create({
     name: trimmed,
     nameMl: nameMl || null,
@@ -141,6 +150,7 @@ export async function createRouteStops(routeId, stopsData, transaction) {
     // If the frontend sent a stop ID, look it up directly first
     if (s.id) {
       stop = await Stop.findByPk(s.id, { transaction })
+      if (stop?.mergedIntoId) stop = (await Stop.findByPk(stop.mergedIntoId, { transaction })) || stop
     }
     // Fall back to name-based find-or-create for new stops
     if (!stop) {

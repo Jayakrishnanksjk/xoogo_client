@@ -25,10 +25,12 @@ router.get('/search', authenticate, async (req, res) => {
         attributes: [],
         required: false,
       }],
-      where: sequelize.where(
-        sequelize.fn('LOWER', sequelize.fn('TRIM', sequelize.col('Stop.name'))),
-        { [Op.like]: `${lowerQ}%` }
-      ),
+      where: {
+        [Op.and]: [
+          { mergedIntoId: null },
+          sequelize.where(sequelize.fn('LOWER', sequelize.fn('TRIM', sequelize.col('Stop.name'))), { [Op.like]: `${lowerQ}%` }),
+        ],
+      },
       group: ['Stop.id'],
       order: [
         // Exact match first — use fn-based comparison for safety

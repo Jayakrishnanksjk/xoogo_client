@@ -120,3 +120,13 @@ export const deletionRequestsApi = {
   restore: (kind, id) => api.post(`/deletion-requests/${kind}/${id}/restore`),
   confirm: (kind, id) => api.post(`/deletion-requests/${kind}/${id}/confirm`),
 }
+
+// Master data → Corrections: find misspelled / duplicate stops and merge them (superadmin, nothing deleted)
+export const stopCorrectionsApi = {
+  duplicates: () => api.get('/stop-corrections/duplicates'),
+  search: (q) => api.get('/stop-corrections/search', { params: { q } }),
+  merge: (body) => api.post('/stop-corrections/merge', body),
+  notDuplicates: (stopIds) => api.post('/stop-corrections/not-duplicates', { stopIds }),
+  history: () => api.get('/stop-corrections/merges'),
+  undo: (id) => api.post(`/stop-corrections/merges/${id}/undo`),
+}

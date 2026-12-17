@@ -1,17 +1,19 @@
 import { useState, useEffect, useMemo } from 'react'
-import { Plus, Search, MapPin, Map, Database, Combine } from 'lucide-react'
+import { Plus, Search, MapPin, Map, Database, Combine, SpellCheck } from 'lucide-react'
 import AppLayout from '@/components/layout/AppLayout'
 import api from '@/api/client'
 import clsx from 'clsx'
 import { EditStopModal } from './components/EditStopModal'
 import { CombineStopsModal } from './components/CombineStopsModal'
 import { AddStopModal } from './components/AddStopModal'
+import StopCorrections from './components/StopCorrections'
 
 const TABS = [
   { id: 'states', label: 'States', icon: Map },
   { id: 'districts', label: 'Districts', icon: MapPin },
   { id: 'regions', label: 'Regions', icon: Map },
   { id: 'stops', label: 'Stops', icon: Database },
+  { id: 'corrections', label: 'Corrections', icon: SpellCheck },
 ]
 
 export default function MasterDataPage() {
@@ -117,6 +119,9 @@ export default function MasterDataPage() {
       </div>
 
       {/* Content Area */}
+      {activeTab === 'corrections' ? (
+        <StopCorrections onChanged={fetchData} />
+      ) : (
       <div className="flex-1 overflow-auto p-6">
         <div className="bg-white border rounded-xl shadow-sm overflow-hidden flex flex-col h-full">
           
@@ -260,6 +265,7 @@ export default function MasterDataPage() {
           </div>
         </div>
       </div>
+      )}
     </div>
     
     <EditStopModal

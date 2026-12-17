@@ -19,6 +19,7 @@ import {
 import { authenticate, requireRole } from '../middleware/auth.js'
 import { generateBusId } from './buses.js'
 import { createRouteStops, formatStops, routeInclude } from './routes.js'
+import { similarStops, confidentMatch } from '../lib/stopNames.js'
 
 /**
  * Owner fleet setup from the mobile app — /api/mobile/fleet
@@ -320,7 +321,7 @@ router.get('/stops/search', withFleet(async (req, res) => {
   // first, then other matches; Malayalam names are searched too.
   const like = `%${q}%`
   const stops = await Stop.findAll({
-    where: { [Op.or]: [{ name: { [Op.iLike]: like } }, { nameMl: { [Op.iLike]: like } }] },
+    where: { mergedIntoId: null, [Op.or]: [{ name: { [Op.iLike]: like } }, { nameMl: { [Op.iLike]: like } }] },
     attributes: ['id', 'name', 'nameMl', 'latitude', 'longitude', 'district', 'state'],
     order: [
       [sequelize.literal(`CASE WHEN "Stop"."name" ILIKE ${sequelize.escape(`${q}%`)} THEN 0 ELSE 1 END`), 'ASC'],
@@ -328,7 +329,16 @@ router.get('/stops/search', withFleet(async (req, res) => {
     ],
     limit: 25,
   })
-  res.json({ stops })
+  // Spelled differently? ("palarivatom" -> "Palarivattom") — shown as "Did you mean"
+  let similar = []
+  try {
+    similar = (await similarStops(q, { limit: 8, exclude: new Set(stops.map((s) => s.id)) })).map((s) => ({
+      id: s.id, name: s.name, nameMl: s.nameMl, latitude: s.latitude, longitude: s.longitude, district: s.district, state: s.state, similar: true,
+    }))
+  } catch (err) {
+    console.error('Similar stop search:', err.message)
+  }
+  res.json({ stops: [...stops.map((s) => s.toJSON()), ...similar] })
 }))
 
 // Trips with their stop-by-stop timeline (saved stop times, else the route's stops)
@@ -528,10 +538,14 @@ router.post('/stops/match', withFleet(async (req, res) => {
     .slice(0, 60)
   const results = []
   for (const name of names) {
-    let stop = await Stop.findOne({ where: { name: { [Op.iLike]: name } }, attributes: ['id', 'name', 'district'] })
+    let stop = await Stop.findOne({ where: { mergedIntoId: null, name: { [Op.iLike]: name } }, attributes: ['id', 'name', 'district'] })
+    if (!stop) {
+      // same name, different spelling ("Palarivatom" = "Palarivattom")
+      stop = await confidentMatch(name).catch(() => null)
+    }
     if (!stop) {
       stop = await Stop.findOne({
-        where: { [Op.or]: [{ name: { [Op.iLike]: `${name}%` } }, { nameMl: { [Op.iLike]: name } }] },
+        where: { mergedIntoId: null, [Op.or]: [{ name: { [Op.iLike]: `${name}%` } }, { nameMl: { [Op.iLike]: name } }] },
         attributes: ['id', 'name', 'district'],
         order: [['name', 'ASC']],
       })

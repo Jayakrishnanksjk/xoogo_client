@@ -5,7 +5,8 @@ import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { State, District, Region, Stop, RouteStop, sequelize } from '../models/index.js'
-import { authenticate } from '../middleware/auth.js'
+import { authenticate, requireRole } from '../middleware/auth.js'
+import { mergeStops } from '../lib/stopMerge.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const indiaDataPath = path.resolve(__dirname, '../../src/india-states-districts.json')
@@ -109,6 +110,7 @@ router.post('/regions', authenticate, async (req, res) => {
 router.get('/stops', authenticate, async (req, res) => {
   try {
     const stops = await Stop.findAll({
+      where: { mergedIntoId: null },
       attributes: {
         include: [
           [sequelize.fn('COUNT', sequelize.col('routeStops.id')), 'assignedRoutesCount']
@@ -214,53 +216,19 @@ router.put('/stops/:id', authenticate, async (req, res) => {
 })
 
 // ── Combine Stops ─────────────────────────
-router.post('/stops/combine', authenticate, async (req, res) => {
+// Safe merge: moves routes, trip stops, tickets etc. to the primary stop and hides the duplicates.
+// Nothing is deleted — every merge can be undone from Master Data → Corrections.
+router.post('/stops/combine', authenticate, requireRole('superadmin'), async (req, res) => {
   try {
-    const { primaryStopId, duplicateStopIds } = req.body
-    if (!primaryStopId || !duplicateStopIds || duplicateStopIds.length === 0) {
+    const { primaryStopId, duplicateStopIds, newName } = req.body || {}
+    if (!primaryStopId || !Array.isArray(duplicateStopIds) || duplicateStopIds.length === 0) {
       return res.status(400).json({ message: 'Primary stop and at least one duplicate stop required.' })
     }
-
-    const t = await sequelize.transaction()
-    try {
-      // Find all route assignments for duplicate stops
-      const routeAssignments = await RouteStop.findAll({
-        where: { stop_id: duplicateStopIds },
-        transaction: t
-      })
-
-      // Update route assignments to point to primary stop
-      for (const assignment of routeAssignments) {
-        // Check if primary stop is already in that route at that sequence
-        const existing = await RouteStop.findOne({
-          where: { route_id: assignment.route_id, stop_id: primaryStopId, sequenceOrder: assignment.sequenceOrder },
-          transaction: t
-        })
-        
-        if (!existing) {
-          // It's safe to update
-          await assignment.update({ stop_id: primaryStopId }, { transaction: t })
-        } else {
-          // Conflict: primary stop is already there. Just delete the duplicate's assignment.
-          await assignment.destroy({ transaction: t })
-        }
-      }
-
-      // Delete the duplicate stops
-      await Stop.destroy({
-        where: { id: duplicateStopIds },
-        transaction: t
-      })
-
-      await t.commit()
-      res.json({ message: 'Stops combined successfully.' })
-    } catch (error) {
-      await t.rollback()
-      console.error('Combine stops error:', error)
-      res.status(500).json({ message: 'Internal server error.' })
-    }
+    const result = await mergeStops({ keepId: primaryStopId, mergeIds: duplicateStopIds, newName, userId: req.user.id })
+    res.json({ message: 'Stops combined successfully.', ...result })
   } catch (error) {
-    console.error('Combine stops outer error:', error)
+    if (error.status) return res.status(error.status).json({ message: error.message })
+    console.error('Combine stops error:', error)
     res.status(500).json({ message: 'Internal server error.' })
   }
 })
