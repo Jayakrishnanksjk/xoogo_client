@@ -15,6 +15,7 @@ import {
   Ticket,
   Expense,
   TripStopTime,
+  RouteStop,
 } from '../models/index.js'
 import { authenticate, requireRole } from '../middleware/auth.js'
 import { generateBusId } from './buses.js'
@@ -311,6 +312,75 @@ router.post('/routes', withFleet(async (req, res) => {
     if (err.status === 400) return res.status(400).json({ message: 'Could not save the stops for this route.' })
     throw err
   }
+}))
+
+// Import a route: search Nool routes (shared ones + this fleet's own) by route name or any stop on it.
+// "aluva" finds routes named "... Aluva" and routes that stop at Aluva; spellings like "aluvaa" work too.
+router.get('/routes/search', withFleet(async (req, res) => {
+  const q = String(req.query.q || '').trim()
+  if (q.length < 2) return res.json({ routes: [] })
+  const like = `%${q}%`
+
+  const direct = await Stop.findAll({
+    where: { mergedIntoId: null, [Op.or]: [{ name: { [Op.iLike]: like } }, { nameMl: { [Op.iLike]: like } }] },
+    attributes: ['id'],
+    limit: 300,
+    raw: true,
+  })
+  let similar = []
+  try {
+    similar = await similarStops(q, { limit: 20, exclude: new Set(direct.map((s) => s.id)) })
+  } catch (err) {
+    console.error('Route search similar stops:', err.message)
+  }
+  const stopIds = [...direct.map((s) => s.id), ...similar.map((s) => s.id)]
+  const viaStops = stopIds.length
+    ? (await RouteStop.findAll({ where: { stopId: { [Op.in]: stopIds } }, attributes: ['routeId'], raw: true })).map((r) => r.routeId)
+    : []
+
+  const mine = await fleetRouteIds(req.fleet.id)
+  const routes = await Route.findAll({
+    where: {
+      status: 'active',
+      [Op.and]: [
+        { [Op.or]: [{ groupId: null }, { groupId: req.fleet.id }, { id: { [Op.in]: mine.length ? mine : [null] } }] },
+        {
+          [Op.or]: [
+            { name: { [Op.iLike]: like } },
+            { code: { [Op.iLike]: like } },
+            ...(viaStops.length ? [{ id: { [Op.in]: [...new Set(viaStops)] } }] : []),
+          ],
+        },
+      ],
+    },
+    include: routeInclude(),
+    limit: 60,
+  })
+
+  const matchIds = new Set(stopIds)
+  const qLow = q.toLowerCase()
+  const out = routes
+    .map((r) => {
+      const plain = formatStops(r.toJSON())
+      const stops = (plain.stops || []).map((st) => ({ id: st.id, name: st.name, nameMl: st.name_ml || st.nameMl || null, latitude: st.latitude, longitude: st.longitude }))
+      const matched = stops.filter((st) => matchIds.has(st.id)).map((st) => st.name)
+      const nameHit = String(plain.name || '').toLowerCase().includes(qLow)
+      const endHit = stops.length && (matchIds.has(stops[0].id) || matchIds.has(stops[stops.length - 1].id))
+      return {
+        id: plain.id,
+        name: plain.name,
+        code: plain.code,
+        owned: plain.groupId === req.fleet.id || mine.includes(plain.id),
+        stops,
+        matched: [...new Set(matched)].slice(0, 3),
+        rank: (nameHit ? 0 : endHit ? 1 : 2) + (stops.length < 2 ? 5 : 0),
+      }
+    })
+    .filter((r) => r.stops.length >= 2)
+    .sort((a, b) => a.rank - b.rank || Number(b.owned) - Number(a.owned) || String(a.name).localeCompare(String(b.name)))
+    .slice(0, 30)
+    .map(({ rank, ...r }) => r)
+  res.json({ routes: out })
 }))
 
 // Stop search across the shared stop database (reuse existing stops before creating new ones)
@@ -813,8 +883,58 @@ const istDay = (ts) => new Date(new Date(ts).getTime() + IST_OFFSET_MS).toISOStr
 const validDate = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d || '')) ? d : todayIST())
 const num = (v) => parseFloat(v) || 0
 
+// Period filter used by the dashboard and bus pages:
+//   ?date=YYYY-MM-DD                      one day (old style)
+//   ?from=YYYY-MM-DD&to=YYYY-MM-DD        a date range (max 366 days)
+//   &tf=HH:MM&tt=HH:MM                    only that time of day on each day (IST), e.g. 18:00–20:00.
+//                                         tf > tt means overnight (22:00–02:00).
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
+const HM_RE = /^([01]\d|2[0-3]):[0-5]\d$/
+const hmToMin = (v) => Number(v.slice(0, 2)) * 60 + Number(v.slice(3, 5))
+function periodOf(q = {}) {
+  let from = DAY_RE.test(String(q.from || '')) ? q.from : null
+  let to = DAY_RE.test(String(q.to || '')) ? q.to : null
+  if (!from && !to) from = to = validDate(q.date)
+  else {
+    from = from || to
+    to = to || from
+  }
+  if (from > to) [from, to] = [to, from]
+  const today = todayIST()
+  if (to > today) to = today
+  if (from > to) from = to
+  if ((Date.parse(to) - Date.parse(from)) / 86400000 > 366) from = istDay(Date.parse(`${to}T12:00:00+05:30`) - 366 * 86400000)
+  let timeFrom = HM_RE.test(String(q.tf || '')) ? q.tf : null
+  let timeTo = HM_RE.test(String(q.tt || '')) ? q.tt : null
+  if (!timeFrom || !timeTo || timeFrom === timeTo) timeFrom = timeTo = null
+  return { from, to, timeFrom, timeTo }
+}
+const istMinutes = (ts) => {
+  const d = new Date(new Date(ts).getTime() + IST_OFFSET_MS)
+  return d.getUTCHours() * 60 + d.getUTCMinutes()
+}
+// Is this moment inside the period's daily time window (if it has one)?
+function inWindow(p, ts) {
+  if (!p.timeFrom) return true
+  const m = istMinutes(ts)
+  const a = hmToMin(p.timeFrom)
+  const b = hmToMin(p.timeTo)
+  return a < b ? m >= a && m < b : m >= a || m < b
+}
+function daysBetween(from, to) {
+  const out = []
+  const d = new Date(`${from}T12:00:00+05:30`)
+  while (istDay(d) <= to && out.length < 400) {
+    out.push(istDay(d))
+    d.setDate(d.getDate() + 1)
+  }
+  return out
+}
+
 router.get('/dashboard', withFleet(async (req, res) => {
-  const date = validDate(req.query.date)
+  const period = periodOf(req.query)
+  const date = period.to
+  const single = period.from === period.to && !period.timeFrom
   const buses = await Bus.findAll({
     where: { groupId: req.fleet.id },
     include: [{ model: Route, as: 'route', attributes: ['id', 'name'] }],
@@ -822,15 +942,18 @@ router.get('/dashboard', withFleet(async (req, res) => {
   })
   const busIds = buses.map((b) => b.id)
 
-  // 7-day window ending on the selected date (for the date picker)
-  const days = []
-  for (let i = 6; i >= 0; i--) {
-    const d = new Date(`${date}T12:00:00+05:30`)
-    d.setDate(d.getDate() - i)
-    days.push(istDay(d))
-  }
+  // One day: a 7-day list ending on it (for the day list). A period: every day in it.
+  let days = []
+  if (single) {
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(`${date}T12:00:00+05:30`)
+      d.setDate(d.getDate() - i)
+      days.push(istDay(d))
+    }
+  } else days = daysBetween(period.from, period.to)
   const windowStart = istRange(days[0]).start
-  const { start, end } = istRange(date)
+  const { end } = istRange(period.to)
+  const inPeriod = (day) => day >= period.from && day <= period.to
 
   const [tickets, expenses] = busIds.length
     ? await Promise.all([
@@ -851,7 +974,9 @@ router.get('/dashboard', withFleet(async (req, res) => {
   const perBus = Object.fromEntries(busIds.map((id) => [id, { ...blank(), lastTicketAt: null, tripIds: new Set() }]))
   const perDay = Object.fromEntries(days.map((d) => [d, blank()]))
 
+  const totals = blank()
   for (const t of tickets) {
+    if (!inWindow(period, t.issuedAt)) continue
     const day = istDay(t.issuedAt)
     const amt = num(t.fareAmount)
     const pd = perDay[day]
@@ -862,7 +987,12 @@ router.get('/dashboard', withFleet(async (req, res) => {
       pd.tickets += 1
       pd.passengers += t.passengerCount || 1
     }
-    if (day === date) {
+    if (inPeriod(day)) {
+      totals.collection += amt
+      totals[t.paymentMethod === 'upi' ? 'upi' : 'cash'] += amt
+      totals[t.paymentMethod === 'upi' ? 'upiTickets' : 'cashTickets'] += 1
+      totals.tickets += 1
+      totals.passengers += t.passengerCount || 1
       const b = perBus[t.busId]
       b.collection += amt
       b[t.paymentMethod === 'upi' ? 'upi' : 'cash'] += amt
@@ -875,20 +1005,22 @@ router.get('/dashboard', withFleet(async (req, res) => {
   }
   const dayExpenses = []
   for (const e of expenses) {
+    if (!inWindow(period, e.recordedAt)) continue
     const day = istDay(e.recordedAt)
     if (perDay[day]) perDay[day].expenses += num(e.amount)
-    if (day === date) {
+    if (inPeriod(day)) {
+      totals.expenses += num(e.amount)
       perBus[e.busId].expenses += num(e.amount)
       dayExpenses.push(e)
     }
   }
 
-  const totals = perDay[date]
   const regById = Object.fromEntries(buses.map((b) => [b.id, b.regNumber]))
   const ACTIVE_MS = 45 * 60 * 1000
 
   res.json({
     date,
+    period,
     today: todayIST(),
     group: { id: req.fleet.id, name: req.fleet.name },
     totals: { ...totals, profit: totals.collection - totals.expenses },
@@ -925,9 +1057,11 @@ router.get('/dashboard', withFleet(async (req, res) => {
 router.get('/buses/:id/tickets', withFleet(async (req, res) => {
   const bus = await fleetBus(req, req.params.id)
   if (!bus) return res.status(404).json({ message: 'Bus not found in your fleet.' })
-  const date = validDate(req.query.date)
-  const { start, end } = istRange(date)
-  const tickets = await Ticket.findAll({
+  const period = periodOf(req.query)
+  const date = period.to
+  const { start } = istRange(period.from)
+  const { end } = istRange(period.to)
+  const allTickets = await Ticket.findAll({
     where: { busId: bus.id, issuedAt: { [Op.between]: [start, end] } },
     include: [
       { model: Stop, as: 'fromStop', attributes: ['id', 'name'] },
@@ -935,8 +1069,9 @@ router.get('/buses/:id/tickets', withFleet(async (req, res) => {
       { model: User, as: 'issuer', attributes: ['id', 'full_name'] },
     ],
     order: [['issuedAt', 'DESC']],
-    limit: 5000,
+    limit: 20000,
   })
+  const tickets = allTickets.filter((t) => inWindow(period, t.issuedAt))
 
   // Trips of this bus (assigned, plus any it sold tickets on today) with their stop timelines
   const links = await BusSchedule.findAll({ where: { busId: bus.id }, attributes: ['scheduleId'], raw: true })
@@ -952,14 +1087,17 @@ router.get('/buses/:id/tickets', withFleet(async (req, res) => {
     .filter((l) => l.user && l.user.status === 'active')
     .map((l) => ({ id: l.user.id, fullName: l.user.full_name, phone: l.user.phone, role: l.user.role }))
 
-  const expenses = await Expense.findAll({
-    where: { busId: bus.id, recordedAt: { [Op.between]: [start, end] } },
-    include: [{ model: User, as: 'recorder', attributes: ['id', 'full_name'] }],
-    order: [['recordedAt', 'DESC']],
-  })
+  const expenses = (
+    await Expense.findAll({
+      where: { busId: bus.id, recordedAt: { [Op.between]: [start, end] } },
+      include: [{ model: User, as: 'recorder', attributes: ['id', 'full_name'] }],
+      order: [['recordedAt', 'DESC']],
+    })
+  ).filter((e) => inWindow(period, e.recordedAt))
 
   res.json({
     date,
+    period,
     bus: {
       id: bus.id, busId: bus.busId, regNumber: bus.regNumber, displayName: bus.displayName,
       busGroup: bus.busGroup || req.fleet.name, isActive: bus.isActive !== false, status: bus.status,
