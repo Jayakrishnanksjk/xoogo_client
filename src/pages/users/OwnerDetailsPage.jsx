@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import AppLayout from '@/components/layout/AppLayout'
 import { ownersApi } from '@/api'
+import { useAuth } from '@/context/AuthContext'
+import OwnerBankCard from './OwnerBankCard'
 import { Button, EmptyState, StatCard, StatCardSkeleton } from '@/components/ui'
 import {
   ArrowLeft,
@@ -91,6 +93,7 @@ function Panel({ title, count, action, children }) {
 
 export default function OwnerDetailsPage() {
   const { ownerId } = useParams()
+  const { isMainSuperadmin } = useAuth()
   const navigate = useNavigate()
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10))
   const [data, setData] = useState(null)
@@ -150,6 +153,9 @@ export default function OwnerDetailsPage() {
             </Button>
           </div>
         </div>
+
+        {/* bank details: main superadmin only */}
+        {isMainSuperadmin && <OwnerBankCard ownerId={ownerId} />}
 
         {error && (
           <div className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">

@@ -21,6 +21,7 @@ import { authenticate, requireRole } from '../middleware/auth.js'
 import { generateBusId } from './buses.js'
 import { createRouteStops, formatStops, routeInclude } from './routes.js'
 import { similarStops, confidentMatch } from '../lib/stopNames.js'
+import { encryptAccount, cleanAccountNumber, validAccountNumber, cleanIfsc, validIfsc } from '../lib/bankCrypto.js'
 
 /**
  * Owner fleet setup from the mobile app — /api/mobile/fleet
@@ -312,6 +313,54 @@ router.post('/routes', withFleet(async (req, res) => {
     if (err.status === 400) return res.status(400).json({ message: 'Could not save the stops for this route.' })
     throw err
   }
+}))
+
+// ── bank account (owner) ─────────────────────────────────────
+// The app only ever gets the last 4 digits. Once saved it is locked: to change it the owner
+// contacts support, who unlocks it on the website (the old details are kept, marked 'replaced').
+const bankView = (r) =>
+  r ? { holderName: r.holder_name, last4: r.account_last4, ifsc: r.ifsc, bankName: r.bank_name, addedAt: r.created_at } : null
+
+router.get('/bank', withFleet(async (req, res) => {
+  if (ownerOnly(req, res)) return
+  const [row] = await sequelize.query(
+    "SELECT * FROM fleet_bank_accounts WHERE group_id = :g AND status = 'active' LIMIT 1",
+    { replacements: { g: req.fleet.id }, type: 'SELECT' }
+  )
+  res.json({ bank: bankView(row) })
+}))
+
+router.post('/bank', withFleet(async (req, res) => {
+  if (ownerOnly(req, res)) return
+  const holderName = String(req.body?.holderName || '').trim().replace(/\s+/g, ' ').slice(0, 120)
+  const account = cleanAccountNumber(req.body?.accountNumber)
+  const ifsc = cleanIfsc(req.body?.ifsc)
+  const bankName = String(req.body?.bankName || '').trim().slice(0, 160) || null
+  if (holderName.length < 2) return res.status(400).json({ message: 'Enter the account holder’s name as in the bank.' })
+  if (!validAccountNumber(account)) return res.status(400).json({ message: 'Enter a valid account number (9 to 18 digits).' })
+  if (!validIfsc(ifsc)) return res.status(400).json({ message: 'Enter a valid IFSC code, e.g. HDFC0001234.' })
+  const [existing] = await sequelize.query(
+    "SELECT id FROM fleet_bank_accounts WHERE group_id = :g AND status = 'active' LIMIT 1",
+    { replacements: { g: req.fleet.id }, type: 'SELECT' }
+  )
+  if (existing) return res.status(409).json({ message: 'Your bank account is already saved. To change it, please contact support.' })
+  let enc
+  try {
+    enc = encryptAccount(account)
+  } catch (err) {
+    return res.status(err.status || 500).json({ message: err.message })
+  }
+  await sequelize.query(
+    `INSERT INTO fleet_bank_accounts (id, group_id, added_by, holder_name, account_enc, account_last4, ifsc, bank_name, status, created_at, updated_at)
+     VALUES (:id, :g, :by, :holder, :enc, :last4, :ifsc, :bank, 'active', NOW(), NOW())`,
+    {
+      replacements: {
+        id: crypto.randomUUID(), g: req.fleet.id, by: req.user.id, holder: holderName,
+        enc, last4: account.slice(-4), ifsc, bank: bankName,
+      },
+    }
+  )
+  res.status(201).json({ bank: { holderName, last4: account.slice(-4), ifsc, bankName, addedAt: new Date() } })
 }))
 
 // Import a route: search Nool routes (shared ones + this fleet's own) by route name or any stop on it.

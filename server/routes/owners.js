@@ -2,6 +2,8 @@ import express from 'express'
 import { Op, fn, col } from 'sequelize'
 import { User, Group, Bus, Route, Ticket, Schedule, ScheduleRoute, RouteStop } from '../models/index.js'
 import { authenticate, requireRole } from '../middleware/auth.js'
+import { sequelize } from '../models/index.js'
+import { decryptAccount } from '../lib/bankCrypto.js'
 
 /**
  * Owners (role = 'partner', shown as "Bus Owner") — superadmin-only, read-only.
@@ -101,6 +103,63 @@ router.get('/', async (req, res) => {
 })
 
 // GET /api/owners/:id?date=YYYY-MM-DD — one owner with their groups, buses and people
+// ── owner's bank account (superadmin only; team members are blocked in lib/adminRoles.js) ──
+async function ownerGroupId(id) {
+  const owner = await User.findOne({ where: { id, role: 'partner' }, attributes: ['id', 'group_id'] })
+  return owner?.group_id || null
+}
+const BANK_Q = { type: 'SELECT' }
+
+router.get('/:id/bank', async (req, res) => {
+  try {
+    const g = await ownerGroupId(req.params.id)
+    if (!g) return res.status(404).json({ message: 'Owner not found.' })
+    const rows = await sequelize.query(
+      'SELECT id, holder_name, account_last4, ifsc, bank_name, status, created_at, unlocked_at FROM fleet_bank_accounts WHERE group_id = :g ORDER BY created_at DESC',
+      { replacements: { g }, ...BANK_Q }
+    )
+    const show = (r) => ({ id: r.id, holderName: r.holder_name, last4: r.account_last4, ifsc: r.ifsc, bankName: r.bank_name, status: r.status, addedAt: r.created_at, unlockedAt: r.unlocked_at })
+    res.json({ bank: rows.find((r) => r.status === 'active') ? show(rows.find((r) => r.status === 'active')) : null, history: rows.filter((r) => r.status !== 'active').map(show) })
+  } catch (err) {
+    console.error('Owner bank error:', err)
+    res.status(500).json({ message: 'Could not load bank details.' })
+  }
+})
+
+// Full account number, for paying the owner. Logged on the server.
+router.get('/:id/bank/reveal', async (req, res) => {
+  try {
+    const g = await ownerGroupId(req.params.id)
+    if (!g) return res.status(404).json({ message: 'Owner not found.' })
+    const [row] = await sequelize.query(
+      "SELECT id, account_enc FROM fleet_bank_accounts WHERE group_id = :g AND status = 'active' LIMIT 1",
+      { replacements: { g }, ...BANK_Q }
+    )
+    if (!row) return res.status(404).json({ message: 'No bank account saved.' })
+    console.log(`[bank] account ${row.id} revealed by ${req.user.id} at ${new Date().toISOString()}`)
+    res.json({ accountNumber: decryptAccount(row.account_enc) })
+  } catch (err) {
+    console.error('Owner bank reveal error:', err.message)
+    res.status(err.status || 500).json({ message: err.status ? err.message : 'Could not read the account number.' })
+  }
+})
+
+// Let the owner enter new details: the current ones are kept, marked 'replaced'
+router.post('/:id/bank/unlock', async (req, res) => {
+  try {
+    const g = await ownerGroupId(req.params.id)
+    if (!g) return res.status(404).json({ message: 'Owner not found.' })
+    const [, meta] = await sequelize.query(
+      "UPDATE fleet_bank_accounts SET status = 'replaced', unlocked_by = :by, unlocked_at = NOW(), updated_at = NOW() WHERE group_id = :g AND status = 'active'",
+      { replacements: { g, by: req.user.id } }
+    )
+    res.json({ ok: true, unlocked: meta?.rowCount || 0 })
+  } catch (err) {
+    console.error('Owner bank unlock error:', err)
+    res.status(500).json({ message: 'Could not unlock.' })
+  }
+})
+
 router.get('/:id', async (req, res) => {
   try {
     const owner = await User.findOne({

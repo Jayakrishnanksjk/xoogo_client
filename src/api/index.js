@@ -112,6 +112,9 @@ export const shiftsApi = {
 export const ownersApi = {
   list: () => api.get('/owners'),
   get: (id, params) => api.get(`/owners/${id}`, { params }),
+  bank: (id) => api.get(`/owners/${id}/bank`),
+  revealBank: (id) => api.get(`/owners/${id}/bank/reveal`),
+  unlockBank: (id) => api.post(`/owners/${id}/bank/unlock`),
 }
 
 // ── Deletion requests from the mobile app (superadmin) ──

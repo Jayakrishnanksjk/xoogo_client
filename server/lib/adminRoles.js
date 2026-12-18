@@ -83,6 +83,7 @@ export async function canAccess(user, req) {
   const area = rule[1]
   if (area === 'open') return { ok: true }
   if (area === 'team' || area === 'settings') return deny('Only the superadmin can do this.')
+  if (/^\/api\/owners\/[^/]+\/bank/.test(url)) return deny('Only the superadmin can see or change bank details.')
 
   const p = permissionsOf(user)
   const level = p.areas[area]
