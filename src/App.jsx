@@ -1,6 +1,6 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { AuthProvider } from '@/context/AuthContext'
-import { RequireAuth, RequireSuperadmin, RedirectIfAuth } from '@/components/layout/Guards'
+import { RequireAuth, RequireSuperadmin, RequireMainSuperadmin, RedirectIfAuth } from '@/components/layout/Guards'
 
 // Pages
 import LoginPage from '@/pages/auth/LoginPage'
@@ -21,6 +21,7 @@ import PlaylistsPage from '@/pages/playlists/PlaylistsPage'
 import BrandingSettingsPage from '@/pages/settings/BrandingSettingsPage'
 import IntegrationsPage from '@/pages/settings/IntegrationsPage'
 import MasterDataPage from '@/pages/settings/MasterDataPage'
+import TeamPage from '@/pages/settings/TeamPage'
 
 export default function App() {
 
@@ -55,9 +56,14 @@ export default function App() {
               <Route path="/users" element={<UsersPage />} />
               <Route path="/users/owners/:ownerId" element={<OwnerDetailsPage />} />
               <Route path="/deletion-requests" element={<DeletionRequestsPage />} />
+              <Route path="/settings/master-data" element={<MasterDataPage />} />
+            </Route>
+
+            {/* Main superadmin only */}
+            <Route element={<RequireMainSuperadmin />}>
               <Route path="/settings/branding" element={<BrandingSettingsPage />} />
               <Route path="/settings/integrations" element={<IntegrationsPage />} />
-              <Route path="/settings/master-data" element={<MasterDataPage />} />
+              <Route path="/settings/team" element={<TeamPage />} />
             </Route>
           </Route>
 

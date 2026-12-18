@@ -69,7 +69,26 @@ const User = sequelize.define('User', {
   last_login_at: {
     type: DataTypes.DATE,
     allowNull: true,
-  }
+  },
+  // Accounts made by the mobile app (owners, staff). They use the app only, never the website.
+  app_only: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false,
+  },
+  // Superadmin's team (role 'admin'): ready-made role + extra permissions
+  admin_role: {
+    type: DataTypes.STRING(30),
+    allowNull: true,
+  },
+  admin_perms: {
+    type: DataTypes.JSONB,
+    allowNull: true,
+  },
+  created_by: {
+    type: DataTypes.UUID,
+    allowNull: true,
+  },
 }, {
   timestamps: true,
   underscored: true,

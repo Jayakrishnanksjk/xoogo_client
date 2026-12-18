@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken'
 import { User, Group } from '../models/index.js'
+import { canAccess } from '../lib/adminRoles.js'
 
 export const authenticate = async (req, res, next) => {
   try {
@@ -30,6 +31,16 @@ export const authenticate = async (req, res, next) => {
 
     if (user.status === 'inactive') {
       return res.status(401).json({ message: 'User account is deactivated.' })
+    }
+
+    // Superadmin's team ('admin' role): check the role's permissions for this request,
+    // then act as superadmin inside the areas they are allowed into.
+    if (user.role === 'admin') {
+      const verdict = await canAccess(user, req)
+      if (!verdict.ok) return res.status(403).json({ message: verdict.message })
+      req.realRole = 'admin'
+      user.setDataValue('role', 'superadmin')
+      user.changed('role', false) // never saved
     }
 
     req.user = user

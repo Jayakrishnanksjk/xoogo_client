@@ -3,9 +3,10 @@ import { NavLink, useNavigate, useLocation } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   LayoutDashboard, Bus, Library, ListMusic,
-  MapPin, Users, LogOut, ChevronDown, Palette, Key, Settings, Trash2
+  MapPin, Users, LogOut, ChevronDown, Palette, Key, Settings, Trash2, ShieldCheck
 } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
+import { areaForPath } from '@/components/layout/Guards'
 import { useBranding } from '@/context/ThemeContext'
 import { APP_VERSION } from '@/lib/version'
 import clsx from 'clsx'
@@ -25,6 +26,7 @@ const NAV_SUPERADMIN = [
       { to: '/settings/master-data', icon: LayoutDashboard, label: 'Master Data' },
       { to: '/settings/branding', icon: Palette, label: 'Branding' },
       { to: '/settings/integrations', icon: Key, label: 'Integrations' },
+      { to: '/settings/team', icon: ShieldCheck, label: 'Team & permissions' },
     ]
   },
 ]
@@ -37,7 +39,7 @@ const NAV_PARTNER = [
 ]
 
 export default function Sidebar() {
-  const { user, logout, isSuperadmin } = useAuth()
+  const { user, logout, isSuperadmin, isMainSuperadmin, can } = useAuth()
   const { branding } = useBranding() || {}
   const navigate = useNavigate()
   const location = useLocation()
@@ -51,7 +53,17 @@ export default function Sidebar() {
     setExpandedGroups(prev => ({ ...prev, [key]: !prev[key] }))
   }
 
-  const navItems = isSuperadmin ? NAV_SUPERADMIN : NAV_PARTNER
+  // team members see only the sections their role allows
+  const allowed = (to) => {
+    if (isMainSuperadmin) return true
+    const area = areaForPath(to)
+    return area !== 'settings' && can(area)
+  }
+  const navItems = !isSuperadmin
+    ? NAV_PARTNER
+    : NAV_SUPERADMIN.map((item) => (item.children ? { ...item, children: item.children.filter((c) => allowed(c.to)) } : item)).filter(
+        (item) => (item.children ? item.children.length > 0 : allowed(item.to))
+      )
 
   const handleLogout = () => {
     logout()
@@ -251,7 +263,7 @@ export default function Sidebar() {
           </div>
           <div className="flex-1 min-w-0 text-left">
             <p className="text-xs font-semibold text-white truncate">{user?.full_name}</p>
-            <p className="text-[10px] text-slate-400 capitalize leading-none mt-0.5">{user?.role}</p>
+            <p className="text-[10px] text-slate-400 capitalize leading-none mt-0.5">{user?.role === 'admin' ? `Team · ${user?.permissions?.label || ''}` : user?.role}</p>
           </div>
           <motion.div
             animate={{ rotate: showProfileMenu ? 180 : 0 }}

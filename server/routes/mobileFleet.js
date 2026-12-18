@@ -670,6 +670,7 @@ router.post('/staff', withFleet(async (req, res) => {
     phone,
     // Staff sign in to the app with phone + OTP; this password is never used.
     password: crypto.randomBytes(18).toString('base64url'),
+    app_only: true,
     role,
     status: 'active',
     group_id: req.fleet.id,
@@ -828,6 +829,7 @@ async function savePerson(req, res, existingKey) {
               phone,
               // Sign-in is phone + OTP; this password is never used.
               password: crypto.randomBytes(18).toString('base64url'),
+              app_only: true,
               role,
               status: rowStatus,
               group_id: g.id,

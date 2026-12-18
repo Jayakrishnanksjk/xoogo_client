@@ -39,11 +39,27 @@ export function AuthProvider({ children }) {
     setUser(null)
   }, [])
 
-  const isSuperadmin = user?.role === 'superadmin'
+  // The main superadmin, and superadmin's team (role 'admin', limited by a ready-made role).
+  const isMainSuperadmin = user?.role === 'superadmin'
+  const isTeam = user?.role === 'admin'
+  const isSuperadmin = isMainSuperadmin || isTeam // shows the admin website; the server enforces the role
   const isPartner = user?.role === 'partner'
+  // can('routes') / can('routes', 'edit') — the main superadmin can do everything
+  const can = useCallback(
+    (area, level = 'view') => {
+      if (isMainSuperadmin) return true
+      if (!isTeam) return false
+      const p = user?.permissions || {}
+      if (area === 'confirmDeletions') return Boolean(p.confirmDeletions)
+      if (area === 'mergeStops') return Boolean(p.mergeStops)
+      const have = p.areas?.[area]
+      return level === 'edit' ? have === 'edit' : Boolean(have)
+    },
+    [isMainSuperadmin, isTeam, user]
+  )
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, isSuperadmin, isPartner }}>
+    <AuthContext.Provider value={{ user, loading, login, logout, isSuperadmin, isMainSuperadmin, isTeam, can, isPartner }}>
       {children}
     </AuthContext.Provider>
   )

@@ -1,6 +1,10 @@
-import { useState, useEffect, useRef, forwardRef } from 'react'
+import { useState, useEffect, useRef, forwardRef, useCallback } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { toast } from 'sonner'
+import { useAuth } from '@/context/AuthContext'
+import api from '@/api/client'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Bell, Search, AlertTriangle, WifiOff, HardDrive, Signal, X, ArrowRight } from 'lucide-react'
+import { Bell, Search, AlertTriangle, X, ArrowRight, UserPlus } from 'lucide-react'
 import clsx from 'clsx'
 import { Badge } from '@/components/ui/Badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -36,16 +40,42 @@ const SEVERITY = {
   },
 }
 
-const DEFAULT_ALERTS = [
-  { id: 1, icon: AlertTriangle, severity: 'warning',  title: 'Playlist Expiring Soon', desc: '5 playlist(s) will expire in the next 2 days',       time: '10m ago', unread: true },
-  { id: 2, icon: WifiOff,       severity: 'critical', title: 'Bus Offline',             desc: 'KL-13-5678 has gone offline',                        time: '25m ago', unread: true },
-  { id: 3, icon: HardDrive,     severity: 'warning',  title: 'Storage Full',            desc: '3 buses have critically low storage remaining',       time: '1h ago',  unread: true },
-  { id: 4, icon: Signal,        severity: 'info',     title: 'SIM Data Low',            desc: '2 buses have low data balance this month',            time: '2h ago',  unread: false },
-]
+// Real notifications come from /api/notifications (superadmin: new owners signing up in the app).
+// Read / dismissed state is kept in this browser.
+const SEEN_KEY = 'nool.notif.seenAt'
+const HIDDEN_KEY = 'nool.notif.hidden'
+const readJSON = (k, fallback) => {
+  try {
+    return JSON.parse(localStorage.getItem(k)) ?? fallback
+  } catch {
+    return fallback
+  }
+}
+const ago = (iso) => {
+  const min = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000))
+  if (min < 1) return 'just now'
+  if (min < 60) return `${min}m ago`
+  const h = Math.round(min / 60)
+  if (h < 24) return `${h}h ago`
+  const d = Math.round(h / 24)
+  return `${d}d ago`
+}
+const toAlert = (n, seenAt) => ({
+  id: n.id,
+  icon: UserPlus,
+  severity: 'info',
+  label: 'New owner',
+  title: `${n.ownerName} joined · ${n.fleetName}`,
+  desc: [n.phone ? `+91 ${n.phone}` : null, n.buses ? `${n.buses} bus${n.buses === 1 ? '' : 'es'} added` : 'No buses yet'].filter(Boolean).join(' · '),
+  time: ago(n.at),
+  at: n.at,
+  ownerId: n.ownerId,
+  unread: new Date(n.at).getTime() > seenAt,
+})
 
 // ─── Single alert row ────────────────────────────────────────────────────────
 
-const AlertRow = forwardRef(({ alert, index, onDismiss }, ref) => {
+const AlertRow = forwardRef(({ alert, index, onDismiss, onOpen }, ref) => {
   const s = SEVERITY[alert.severity]
   return (
     <motion.div
@@ -55,8 +85,10 @@ const AlertRow = forwardRef(({ alert, index, onDismiss }, ref) => {
       animate={{ opacity: 1, x: 0, scale: 1 }}
       exit={{ opacity: 0, x: 12, scale: 0.97, transition: { duration: 0.15 } }}
       transition={{ delay: index * 0.04, duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+      onClick={() => onOpen?.(alert)}
       className={clsx(
         'group relative flex items-start gap-2.5',
+        onOpen && alert.ownerId && 'cursor-pointer',
         'border-l-2 pl-3 pr-2 py-2.5 rounded-r-xl',
         'transition-colors duration-150',
         s.border, s.hover,
@@ -75,7 +107,7 @@ const AlertRow = forwardRef(({ alert, index, onDismiss }, ref) => {
             variant="outline"
             className={clsx('shrink-0 h-4 text-[9px] font-semibold px-1.5 py-0 rounded-full', s.badgeClass)}
           >
-            {s.label}
+            {alert.label || s.label}
           </Badge>
         </div>
         <p className="text-[11px] text-slate-400 leading-snug line-clamp-1">{alert.desc}</p>
@@ -103,13 +135,13 @@ const AlertRow = forwardRef(({ alert, index, onDismiss }, ref) => {
 
 // ─── Alerts dropdown content ─────────────────────
 
-function AlertsDropdown({ alerts, onDismiss, unreadCount, onMarkAllRead }) {
+function AlertsDropdown({ alerts, onDismiss, unreadCount, onMarkAllRead, onOpen, onViewAll, loading }) {
   return (
     <div className="w-[420px] flex flex-col">
       {/* Header */}
       <div className="flex items-center justify-between px-4 pt-3.5 pb-2 shrink-0">
         <div className="flex items-center gap-2">
-          <span className="text-sm font-semibold text-slate-900">Alerts</span>
+          <span className="text-sm font-semibold text-slate-900">Notifications</span>
           <AnimatePresence mode="popLayout">
             {unreadCount > 0 && (
               <motion.div
@@ -126,13 +158,16 @@ function AlertsDropdown({ alerts, onDismiss, unreadCount, onMarkAllRead }) {
             )}
           </AnimatePresence>
         </div>
-        <Button
-          variant="link"
-          size="sm"
-          className="h-auto p-0 text-xs text-brand hover:text-brand font-medium hover:underline cursor-pointer flex items-center gap-0.5"
-        >
-          View all <ArrowRight size={10} />
-        </Button>
+        {onViewAll ? (
+          <Button
+            variant="link"
+            size="sm"
+            onClick={onViewAll}
+            className="h-auto p-0 text-xs text-brand hover:text-brand font-medium hover:underline cursor-pointer flex items-center gap-0.5"
+          >
+            All owners <ArrowRight size={10} />
+          </Button>
+        ) : null}
       </div>
 
       <Separator />
@@ -151,11 +186,11 @@ function AlertsDropdown({ alerts, onDismiss, unreadCount, onMarkAllRead }) {
                 <div className="w-9 h-9 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-center">
                   <AlertTriangle size={16} className="text-slate-300" />
                 </div>
-                <p className="text-xs text-slate-400 font-medium">All clear — no alerts</p>
+                <p className="text-xs text-slate-400 font-medium">{loading ? 'Loading…' : 'All clear — nothing new'}</p>
               </motion.div>
             ) : (
               alerts.map((alert, i) => (
-                <AlertRow key={alert.id} alert={alert} index={i} onDismiss={onDismiss} />
+                <AlertRow key={alert.id} alert={alert} index={i} onDismiss={onDismiss} onOpen={onOpen} />
               ))
             )}
           </AnimatePresence>
@@ -185,14 +220,69 @@ function AlertsDropdown({ alerts, onDismiss, unreadCount, onMarkAllRead }) {
 // ─── Topbar ──────────────────────────────────────────────────────────────────
 
 export default function Topbar({ title, subtitle, searchValue, onSearchChange }) {
-  const [alerts, setAlerts] = useState(DEFAULT_ALERTS)
+  const { isSuperadmin } = useAuth()
+  const navigate = useNavigate()
+  const [alerts, setAlerts] = useState([])
+  const [loading, setLoading] = useState(false)
   const [isOpen, setIsOpen] = useState(false)
   const dropdownRef = useRef(null)
+  const known = useRef(null) // ids already seen in this page session (toast only brand-new ones)
+
+  const load = useCallback(async () => {
+    if (!isSuperadmin) return
+    setLoading(true)
+    try {
+      const res = await api.get('/notifications')
+      // first visit: anything from the last 7 days counts as new
+      let seenAt = Number(readJSON(SEEN_KEY, 0))
+      if (!seenAt) {
+        seenAt = Date.now() - 7 * 24 * 3600 * 1000
+        localStorage.setItem(SEEN_KEY, JSON.stringify(seenAt))
+      }
+      const hidden = new Set(readJSON(HIDDEN_KEY, []))
+      const items = (res.data?.items || []).filter((n) => !hidden.has(n.id))
+      if (known.current) {
+        items
+          .filter((n) => !known.current.has(n.id))
+          .forEach((n) =>
+            toast(`New owner: ${n.ownerName}`, {
+              description: `${n.fleetName}${n.phone ? ` · +91 ${n.phone}` : ''} just signed up in the app`,
+              action: n.ownerId ? { label: 'View', onClick: () => navigate(`/users/owners/${n.ownerId}`) } : undefined,
+            })
+          )
+      }
+      known.current = new Set(items.map((n) => n.id))
+      setAlerts(items.map((n) => toAlert(n, seenAt)))
+    } catch {
+      // keep what we have
+    } finally {
+      setLoading(false)
+    }
+  }, [isSuperadmin, navigate])
+
+  // load now and check again every minute
+  useEffect(() => {
+    load()
+    if (!isSuperadmin) return undefined
+    const t = setInterval(load, 60000)
+    return () => clearInterval(t)
+  }, [load, isSuperadmin])
 
   const unreadCount = alerts.filter(a => a.unread).length
-  const dismiss = (id) => setAlerts(prev => prev.filter(a => a.id !== id))
+  const dismiss = (id) => {
+    const hidden = new Set(readJSON(HIDDEN_KEY, []))
+    hidden.add(id)
+    localStorage.setItem(HIDDEN_KEY, JSON.stringify([...hidden].slice(-300)))
+    setAlerts(prev => prev.filter(a => a.id !== id))
+  }
   const markAllRead = () => {
+    localStorage.setItem(SEEN_KEY, JSON.stringify(Date.now()))
     setAlerts(prev => prev.map(a => ({ ...a, unread: false })))
+  }
+  const openAlert = (a) => {
+    if (!a.ownerId) return
+    setIsOpen(false)
+    navigate(`/users/owners/${a.ownerId}`)
   }
 
   // Click outside handler
@@ -276,6 +366,9 @@ export default function Topbar({ title, subtitle, searchValue, onSearchChange })
                 onDismiss={dismiss}
                 unreadCount={unreadCount}
                 onMarkAllRead={markAllRead}
+                onOpen={openAlert}
+                onViewAll={isSuperadmin ? () => { setIsOpen(false); navigate('/users') } : null}
+                loading={loading}
               />
             </motion.div>
           )}

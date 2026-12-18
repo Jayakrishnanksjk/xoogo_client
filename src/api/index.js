@@ -130,3 +130,10 @@ export const stopCorrectionsApi = {
   history: () => api.get('/stop-corrections/merges'),
   undo: (id) => api.post(`/stop-corrections/merges/${id}/undo`),
 }
+
+// Superadmin's team (website sub-users with ready-made roles)
+export const teamApi = {
+  list: () => api.get('/team'),
+  create: (body) => api.post('/team', body),
+  update: (id, body) => api.patch(`/team/${id}`, body),
+}

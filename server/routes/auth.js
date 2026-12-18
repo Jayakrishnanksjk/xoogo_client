@@ -2,6 +2,7 @@ import express from 'express'
 import jwt from 'jsonwebtoken'
 import { User, Group } from '../models/index.js'
 import { authenticate } from '../middleware/auth.js'
+import { permissionsOf } from '../lib/adminRoles.js'
 
 const router = express.Router()
 
@@ -41,6 +42,11 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ message: 'Invalid credentials.' })
     }
 
+    // Mobile app accounts can't use the website (checked after the password, so this doesn't reveal accounts)
+    if (user.app_only && user.role !== 'superadmin') {
+      return res.status(403).json({ message: 'This account is for the Nool mobile app. Please sign in on the app.' })
+    }
+
     // Update last login
     user.last_login_at = new Date()
     await user.save()
@@ -65,7 +71,8 @@ router.post('/login', async (req, res) => {
       token,
       user: {
         ...userJSON,
-        group: groupName // add group string for legacy components
+        group: groupName, // add group string for legacy components
+        ...(user.role === 'admin' ? { group: 'Nool team', permissions: permissionsOf(user) } : {}),
       }
     })
   } catch (error) {
@@ -78,8 +85,17 @@ router.post('/login', async (req, res) => {
 router.get('/me', authenticate, async (req, res) => {
   try {
     const user = req.user
+    // an app sign-in can't be reused to open the website
+    if (user.app_only && user.role !== 'superadmin') {
+      return res.status(403).json({ message: 'This account is for the Nool mobile app. Please sign in on the app.' })
+    }
     const userJSON = user.toJSON()
     const groupName = user.group ? user.group.name : (user.role === 'superadmin' ? 'All Groups' : 'No Group')
+
+    // team member: report their real role and what they may do
+    if (req.realRole === 'admin') {
+      return res.json({ user: { ...userJSON, role: 'admin', group: 'Nool team', permissions: permissionsOf(user) } })
+    }
 
     res.json({
       user: {

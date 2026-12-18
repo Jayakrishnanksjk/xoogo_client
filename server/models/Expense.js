@@ -41,10 +41,22 @@ const Expense = sequelize.define('Expense', {
     allowNull: false,
     field: 'recorded_at',
   },
+  // Deleted in the app: hidden everywhere, but the row is kept
+  deletedAt: {
+    type: DataTypes.DATE,
+    allowNull: true,
+    field: 'deleted_at',
+  },
+  deletedBy: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    field: 'deleted_by',
+  },
 }, {
   tableName: 'expenses',
   timestamps: true,
   underscored: true,
+  defaultScope: { where: { deletedAt: null } },
 })
 
 export default Expense

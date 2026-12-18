@@ -218,6 +218,7 @@ router.post('/register', async (req, res) => {
         role: 'partner',
         status: 'active',
         group_id: group.id,
+        app_only: true,
       },
       { transaction: t }
     )

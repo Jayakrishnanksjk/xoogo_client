@@ -54,7 +54,7 @@ router.get('/', async (req, res) => {
     for (const b of buses) {
       const [tickets, expenses, shifts] = await Promise.all([
         Ticket.count({ where: { busId: b.id } }),
-        Expense.count({ where: { busId: b.id } }),
+        Expense.unscoped().count({ where: { busId: b.id } }),
         ShiftSummary.count({ where: { busId: b.id } }),
       ])
       busRows.push({
@@ -112,7 +112,7 @@ router.post('/buses/:id/confirm', async (req, res) => {
     }
     await BusStaff.destroy({ where: { busId: bus.id }, transaction: t })
     await Ticket.destroy({ where: { busId: bus.id }, transaction: t })
-    await Expense.destroy({ where: { busId: bus.id }, transaction: t })
+    await Expense.unscoped().destroy({ where: { busId: bus.id }, transaction: t })
     await ShiftSummary.destroy({ where: { busId: bus.id }, transaction: t })
     await bus.destroy({ transaction: t })
     await t.commit()
@@ -148,7 +148,7 @@ router.post('/trips/:id/confirm', async (req, res) => {
 
 async function deleteTrip(trip, transaction) {
   await Ticket.destroy({ where: { tripId: trip.id }, transaction })
-  await Expense.update({ tripId: null }, { where: { tripId: trip.id }, transaction })
+  await Expense.unscoped().update({ tripId: null }, { where: { tripId: trip.id }, transaction })
   await TripStopTime.destroy({ where: { tripId: trip.id }, transaction })
   await ScheduleRoute.destroy({ where: { scheduleId: trip.id }, transaction })
   await BusSchedule.destroy({ where: { scheduleId: trip.id }, transaction })
