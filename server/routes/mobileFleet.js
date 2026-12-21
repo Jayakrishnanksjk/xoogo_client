@@ -22,6 +22,7 @@ import { generateBusId } from './buses.js'
 import { createRouteStops, formatStops, routeInclude } from './routes.js'
 import { similarStops, confidentMatch } from '../lib/stopNames.js'
 import { encryptAccount, cleanAccountNumber, validAccountNumber, cleanIfsc, validIfsc } from '../lib/bankCrypto.js'
+import { approvalOf, mustQueue, queueChange, changesFor } from '../lib/fleetApproval.js'
 
 /**
  * Owner fleet setup from the mobile app — /api/mobile/fleet
@@ -69,11 +70,20 @@ async function fleetFor(req) {
   return req.user.group_id ? Group.findByPk(req.user.group_id) : null
 }
 
-const withFleet = (handler) => async (req, res) => {
+// gateKind: once the owner's account is approved, this change waits for superadmin approval (lib/fleetApproval.js)
+const withFleet = (handler, gateKind = null) => async (req, res) => {
   try {
     const group = await fleetFor(req)
     if (!group) return res.status(404).json({ message: 'No fleet found for this account.' })
     req.fleet = group
+    req.approval = await approvalOf(group)
+    if (req.approval.status === 'expired') {
+      return res.status(403).json({
+        code: 'account_expired',
+        message: 'Your Nool account wasn’t approved within 15 days. Contact Nool support to continue.',
+      })
+    }
+    if (gateKind && (await mustQueue(req))) return await queueChange(gateKind, req, res)
     return await handler(req, res)
   } catch (err) {
     console.error(`Mobile fleet ${req.method} ${req.path} error:`, err)
@@ -193,6 +203,8 @@ router.get('/', withFleet(async (req, res) => {
     staff: staff.map((u) => ({ ...u.toJSON(), busIds: (u.busAssignments || []).map((a) => a.busId), busAssignments: undefined })),
     people: await peopleFor(g, req.user.id),
     me: { id: req.user.id, role: req.user.role, isOwner: g.ownerId === req.user.id },
+    approval: { status: req.approval.status, daysLeft: req.approval.daysLeft },
+    changes: await changesFor(g.id),
   })
 }))
 
@@ -244,7 +256,7 @@ router.post('/buses', withFleet(async (req, res) => {
     isActive: req.body?.isActive !== false,
   })
   res.status(201).json({ bus })
-}))
+}, 'bus_new'))
 
 router.patch('/buses/:id', withFleet(async (req, res) => {
   if (ownerOnly(req, res)) return
@@ -270,7 +282,7 @@ router.patch('/buses/:id', withFleet(async (req, res) => {
   if (b.simNumber) bus.simNumber = String(b.simNumber).trim()
   await bus.save()
   res.json({ bus })
-}))
+}, 'bus_edit'))
 
 // ── routes & stops ──────────────────────────────────────────
 // Delete a bus from the app = a deletion request. The bus is hidden everywhere at once (app and website),
@@ -281,7 +293,7 @@ router.delete('/buses/:id', withFleet(async (req, res) => {
   if (!bus) return res.status(404).json({ message: 'Bus not found in your fleet.' })
   await bus.update({ deletedAt: new Date(), deletedBy: req.user.id, isActive: false })
   res.json({ ok: true })
-}))
+}, 'bus_delete'))
 
 router.post('/routes', withFleet(async (req, res) => {
   if (ownerOnly(req, res)) return
@@ -516,7 +528,7 @@ router.post('/trips', withFleet(async (req, res) => {
     await t.rollback().catch(() => {})
     throw err
   }
-}))
+}, 'trip_new'))
 
 // Save the time at each stop. `times` is a list aligned with the route's stop order:
 // [{ stopId, time: 'HH:MM' | null }]. Rows are upserted by position (never deleted).
@@ -584,7 +596,7 @@ router.patch('/trips/:id', withFleet(async (req, res) => {
     throw err
   }
   res.json({ trip })
-}))
+}, 'trip_edit'))
 
 // Delete a trip from the app. With ?busId= and other buses on the trip, it is only taken off that bus.
 // Otherwise it becomes a deletion request: hidden at once, superadmin confirms or restores it on the website.
@@ -610,7 +622,7 @@ router.delete('/trips/:id', withFleet(async (req, res) => {
   }
   await trip.update({ deletedAt: new Date(), deletedBy: req.user.id })
   res.json({ ok: true, deleted: true })
-}))
+}, 'trip_delete'))
 
 // "Copy as return trip": the same stops in reverse order. Reuses an existing reverse route if there is one.
 router.post('/routes/:id/reverse', withFleet(async (req, res) => {
@@ -683,7 +695,7 @@ router.post('/trips/:id/buses', withFleet(async (req, res) => {
   const exists = await BusSchedule.count({ where: { busId: bus.id, scheduleId: trip.id } })
   if (!exists) await BusSchedule.create({ busId: bus.id, scheduleId: trip.id })
   res.json({ ok: true })
-}))
+}, 'trip_bus'))
 
 // ── staff ───────────────────────────────────────────────────
 async function assign(bus, user) {
@@ -1078,6 +1090,8 @@ router.get('/dashboard', withFleet(async (req, res) => {
     period,
     today: todayIST(),
     group: { id: req.fleet.id, name: req.fleet.name },
+    approval: { status: req.approval.status, daysLeft: req.approval.daysLeft },
+    changes: await changesFor(req.fleet.id),
     totals: { ...totals, profit: totals.collection - totals.expenses },
     days: days.map((d) => ({ date: d, ...perDay[d], profit: perDay[d].collection - perDay[d].expenses })),
     buses: buses.map((b) => ({

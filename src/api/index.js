@@ -117,6 +117,14 @@ export const ownersApi = {
   unlockBank: (id) => api.post(`/owners/${id}/bank/unlock`),
 }
 
+// ── Approvals: new owners and fleet changes from the app (superadmin) ──
+export const approvalsApi = {
+  list: () => api.get('/fleet-approvals'),
+  approveOwner: (groupId) => api.post(`/fleet-approvals/owners/${groupId}/approve`),
+  approveChange: (batchId) => api.post(`/fleet-approvals/changes/${batchId}/approve`),
+  rejectChange: (batchId, note) => api.post(`/fleet-approvals/changes/${batchId}/reject`, { note }),
+}
+
 // ── Deletion requests from the mobile app (superadmin) ──
 export const deletionRequestsApi = {
   list: () => api.get('/deletion-requests'),

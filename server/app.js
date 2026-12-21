@@ -25,6 +25,7 @@ import ownerRoutes from './routes/owners.js'
 import mobileAuthRoutes from './routes/mobileAuth.js'
 import mobileFleetRoutes from './routes/mobileFleet.js'
 import deletionRequestRoutes from './routes/deletionRequests.js'
+import fleetApprovalRoutes from './routes/fleetApprovals.js'
 import stopCorrectionRoutes from './routes/stopCorrections.js'
 import notificationRoutes from './routes/notifications.js'
 import teamRoutes from './routes/team.js'
@@ -88,6 +89,7 @@ app.use('/api/shifts', shiftRoutes)
 app.use('/api/reports', reportRoutes)
 app.use('/api/owners', ownerRoutes)
 app.use('/api/deletion-requests', deletionRequestRoutes)
+app.use('/api/fleet-approvals', fleetApprovalRoutes)
 app.use('/api/stop-corrections', stopCorrectionRoutes)
 app.use('/api/notifications', notificationRoutes)
 app.use('/api/team', teamRoutes)

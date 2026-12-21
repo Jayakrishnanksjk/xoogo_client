@@ -1,6 +1,7 @@
 import express from 'express'
 import { Op, fn, col } from 'sequelize'
-import { Group, User, Bus } from '../models/index.js'
+import { QueryTypes } from 'sequelize'
+import { sequelize, Group, User, Bus } from '../models/index.js'
 import { authenticate } from '../middleware/auth.js'
 
 /**
@@ -33,8 +34,30 @@ router.get('/', authenticate, async (req, res) => {
       : []
     const buses = Object.fromEntries(busCounts.map((r) => [r.groupId, Number(r.n) || 0]))
 
+    // Changes from the app waiting for approval (one per save), see /approvals
+    let changes = []
+    try {
+      changes = await sequelize.query(
+        `SELECT c.batch_id AS "batchId", MIN(c.created_at) AS at, COUNT(*)::int AS n, MIN(c.summary) AS summary, MAX(g.name) AS "fleetName"
+         FROM fleet_change_requests c LEFT JOIN groups g ON g.id = c.group_id
+         WHERE c.status = 'pending' GROUP BY c.batch_id ORDER BY MIN(c.created_at) DESC LIMIT 40`,
+        { type: QueryTypes.SELECT }
+      )
+    } catch {
+      changes = [] // migration not run yet
+    }
+
     res.json({
-      items: groups.map((g) => ({
+      items: [
+        ...changes.map((c) => ({
+          id: `change-${c.batchId}`,
+          type: 'change_request',
+          at: c.at,
+          fleetName: c.fleetName,
+          summary: c.summary,
+          count: c.n,
+        })),
+        ...groups.map((g) => ({
         id: `signup-${g.id}`,
         type: 'owner_signup',
         at: g.createdAt,
@@ -45,6 +68,7 @@ router.get('/', authenticate, async (req, res) => {
         phone: g.owner?.phone || null,
         buses: buses[g.id] || 0,
       })),
+      ].sort((a, b) => new Date(b.at) - new Date(a.at)),
     })
   } catch (err) {
     console.error('Notifications error:', err)

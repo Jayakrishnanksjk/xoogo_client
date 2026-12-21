@@ -3,6 +3,7 @@ import crypto from 'crypto'
 import jwt from 'jsonwebtoken'
 import { Op } from 'sequelize'
 import { sequelize, User, Group, Bus, BusStaff } from '../models/index.js'
+import { markPending } from '../lib/fleetApproval.js'
 import { authenticate } from '../middleware/auth.js'
 
 /**
@@ -226,6 +227,8 @@ router.post('/register', async (req, res) => {
     group.ownerId = user.id
     await group.save({ transaction: t })
     await t.commit()
+    // new owners wait for superadmin approval (15 days); outside the transaction so a missing column can't break sign-up
+    await markPending(group.id)
 
     const fresh = await User.findByPk(user.id, {
       include: [{ model: Group, as: 'group', attributes: ['id', 'name', 'status'] }],

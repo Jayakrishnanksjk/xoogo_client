@@ -3,7 +3,7 @@ import { NavLink, useNavigate, useLocation } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   LayoutDashboard, Bus, Library, ListMusic,
-  MapPin, Users, LogOut, ChevronDown, Palette, Key, Settings, Trash2, ShieldCheck
+  MapPin, Users, LogOut, ChevronDown, Palette, Key, Settings, Trash2, ShieldCheck, ClipboardCheck
 } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import { areaForPath } from '@/components/layout/Guards'
@@ -18,6 +18,7 @@ const NAV_SUPERADMIN = [
   { to: '/media', icon: Library, label: 'Media Library' },
   { to: '/playlists', icon: ListMusic, label: 'Playlists' },
   { to: '/users', icon: Users, label: 'Users' },
+  { to: '/approvals', icon: ClipboardCheck, label: 'Approvals' },
   { to: '/deletion-requests', icon: Trash2, label: 'Deletion requests' },
   {
     label: 'Settings',

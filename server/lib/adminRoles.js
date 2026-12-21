@@ -49,6 +49,7 @@ const RULES = [
   ['/api/master-data', 'masterData'],
   ['/api/stop-corrections', 'masterData'],
   ['/api/deletion-requests', 'deletions'],
+  ['/api/fleet-approvals', 'approvals'],
   ['/api/groups', 'fleet'],
   ['/api/buses', 'fleet'],
   ['/api/schedules', 'fleet'],
@@ -82,7 +83,7 @@ export async function canAccess(user, req) {
   if (!rule) return deny('Your role can’t use this part of Nool.')
   const area = rule[1]
   if (area === 'open') return { ok: true }
-  if (area === 'team' || area === 'settings') return deny('Only the superadmin can do this.')
+  if (area === 'team' || area === 'settings' || area === 'approvals') return deny('Only the superadmin can do this.')
   if (/^\/api\/owners\/[^/]+\/bank/.test(url)) return deny('Only the superadmin can see or change bank details.')
 
   const p = permissionsOf(user)

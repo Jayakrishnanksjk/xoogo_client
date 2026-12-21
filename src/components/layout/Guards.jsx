@@ -26,6 +26,7 @@ export function areaForPath(path) {
   if (path.startsWith('/routes')) return 'routes'
   if (path.startsWith('/users')) return 'users'
   if (path.startsWith('/deletion-requests')) return 'deletions'
+  if (path.startsWith('/approvals')) return 'settings' // main superadmin only
   if (path.startsWith('/settings/master-data')) return 'masterData'
   if (path.startsWith('/media') || path.startsWith('/playlists')) return 'media'
   if (path.startsWith('/settings')) return 'settings' // branding, integrations, team: main superadmin only

@@ -103,6 +103,15 @@ async function startServer() {
       console.error('[migrate] deduplicateStops failed:', e.message)
     }
 
+    // Owners not approved within 15 days: fleet expired, routes hidden (nothing deleted). Checked now and every hour.
+    try {
+      const { expireOldSignups } = await import('./lib/fleetApproval.js')
+      expireOldSignups()
+      setInterval(expireOldSignups, 3600 * 1000)
+    } catch (e) {
+      console.error('[approval] expiry check not started:', e.message)
+    }
+
     // 3. Start Express server
     app.listen(port, () => {
       console.log(`🚌 Xoogo v${pkg.version} — server is running on port ${port}`)

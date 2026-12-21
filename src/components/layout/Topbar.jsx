@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import { useAuth } from '@/context/AuthContext'
 import api from '@/api/client'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Bell, Search, AlertTriangle, X, ArrowRight, UserPlus } from 'lucide-react'
+import { Bell, Search, AlertTriangle, X, ArrowRight, UserPlus, ClipboardCheck } from 'lucide-react'
 import clsx from 'clsx'
 import { Badge } from '@/components/ui/Badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -60,7 +60,18 @@ const ago = (iso) => {
   const d = Math.round(h / 24)
   return `${d}d ago`
 }
-const toAlert = (n, seenAt) => ({
+const toAlert = (n, seenAt) => n.type === 'change_request' ? ({
+  id: n.id,
+  icon: ClipboardCheck,
+  severity: 'warning',
+  label: 'Needs approval',
+  title: `${n.fleetName || 'An owner'} changed their fleet`,
+  desc: `${n.summary || 'Change from the app'}${n.count > 1 ? ` + ${n.count - 1} more` : ''}`,
+  time: ago(n.at),
+  at: n.at,
+  link: '/approvals',
+  unread: new Date(n.at).getTime() > seenAt,
+}) : ({
   id: n.id,
   icon: UserPlus,
   severity: 'info',
@@ -245,7 +256,12 @@ export default function Topbar({ title, subtitle, searchValue, onSearchChange })
         items
           .filter((n) => !known.current.has(n.id))
           .forEach((n) =>
-            toast(`New owner: ${n.ownerName}`, {
+            n.type === 'change_request'
+              ? toast(`${n.fleetName || 'An owner'} sent a change for approval`, {
+                  description: n.summary || '',
+                  action: { label: 'Review', onClick: () => navigate('/approvals') },
+                })
+              : toast(`New owner: ${n.ownerName}`, {
               description: `${n.fleetName}${n.phone ? ` · +91 ${n.phone}` : ''} just signed up in the app`,
               action: n.ownerId ? { label: 'View', onClick: () => navigate(`/users/owners/${n.ownerId}`) } : undefined,
             })
@@ -280,6 +296,11 @@ export default function Topbar({ title, subtitle, searchValue, onSearchChange })
     setAlerts(prev => prev.map(a => ({ ...a, unread: false })))
   }
   const openAlert = (a) => {
+    if (a.link) {
+      setIsOpen(false)
+      navigate(a.link)
+      return
+    }
     if (!a.ownerId) return
     setIsOpen(false)
     navigate(`/users/owners/${a.ownerId}`)

@@ -12,6 +12,7 @@ import AddRoutePage from '@/pages/routes/AddRoutePage'
 import UsersPage from '@/pages/users/UsersPage'
 import OwnerDetailsPage from '@/pages/users/OwnerDetailsPage'
 import DeletionRequestsPage from '@/pages/deletions/DeletionRequestsPage'
+import ApprovalsPage from '@/pages/approvals/ApprovalsPage'
 import AddGroupPage from '@/pages/fleet/AddGroupPage'
 import AddBusScreenPage from '@/pages/fleet/AddBusScreenPage'
 import BusesPage from '@/pages/fleet/BusesPage'
@@ -56,6 +57,7 @@ export default function App() {
               <Route path="/users" element={<UsersPage />} />
               <Route path="/users/owners/:ownerId" element={<OwnerDetailsPage />} />
               <Route path="/deletion-requests" element={<DeletionRequestsPage />} />
+              <Route path="/approvals" element={<ApprovalsPage />} />
               <Route path="/settings/master-data" element={<MasterDataPage />} />
             </Route>
 
