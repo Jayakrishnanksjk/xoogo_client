@@ -77,7 +77,8 @@ const toAlert = (n, seenAt) => n.type === 'change_request' ? ({
   severity: 'info',
   label: 'New owner',
   title: `${n.ownerName} joined · ${n.fleetName}`,
-  desc: [n.phone ? `+91 ${n.phone}` : null, n.buses ? `${n.buses} bus${n.buses === 1 ? '' : 'es'} added` : 'No buses yet'].filter(Boolean).join(' · '),
+  desc: [n.pending ? 'Waiting for approval' : null, n.phone ? `+91 ${n.phone}` : null, n.buses ? `${n.buses} bus${n.buses === 1 ? '' : 'es'} added` : 'No buses yet'].filter(Boolean).join(' · '),
+  link: n.pending ? '/approvals' : undefined,
   time: ago(n.at),
   at: n.at,
   ownerId: n.ownerId,
@@ -263,7 +264,9 @@ export default function Topbar({ title, subtitle, searchValue, onSearchChange })
                 })
               : toast(`New owner: ${n.ownerName}`, {
               description: `${n.fleetName}${n.phone ? ` · +91 ${n.phone}` : ''} just signed up in the app`,
-              action: n.ownerId ? { label: 'View', onClick: () => navigate(`/users/owners/${n.ownerId}`) } : undefined,
+              action: n.pending
+                ? { label: 'Review', onClick: () => navigate('/approvals') }
+                : n.ownerId ? { label: 'View', onClick: () => navigate(`/users/owners/${n.ownerId}`) } : undefined,
             })
           )
       }

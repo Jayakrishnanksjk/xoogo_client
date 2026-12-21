@@ -3,6 +3,7 @@ import { QueryTypes } from 'sequelize'
 import { sequelize } from '../models/index.js'
 import { authenticate, requireRole } from '../middleware/auth.js'
 import { approveOwner, approveBatch, rejectBatch, APPROVAL_DAYS } from '../lib/fleetApproval.js'
+import { stagingReady } from '../lib/dbContext.js'
 
 /**
  * Approvals (superadmin) — /api/fleet-approvals
@@ -17,15 +18,19 @@ const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type:
 
 router.get('/', async (req, res) => {
   try {
-    const owners = await q(
-      `SELECT g.id AS "groupId", g.name AS "fleetName", g.approval_status AS status, g.created_at AS "createdAt", g.expired_at AS "expiredAt",
-              u.id AS "ownerId", u.full_name AS "ownerName", u.phone,
-              (SELECT COUNT(*)::int FROM buses b WHERE b.group_id = g.id AND b.deleted_at IS NULL) AS buses,
-              (SELECT COUNT(*)::int FROM routes r WHERE r.group_id = g.id) AS routes
-       FROM groups g LEFT JOIN users u ON u.id = g.owner_id
-       WHERE g.approval_status IN ('pending', 'expired')
-       ORDER BY g.approval_status ASC, g.created_at ASC`
-    )
+    // New sign-ups wait in the temporary tables (schema "staging"); older ones may still be in the main tables
+    const ownersIn = (sc) =>
+      q(
+        `SELECT g.id AS "groupId", g.name AS "fleetName", g.approval_status AS status, g.created_at AS "createdAt", g.expired_at AS "expiredAt",
+                u.id AS "ownerId", u.full_name AS "ownerName", u.phone, ${sc === 'staging' ? 'true' : 'false'} AS temporary,
+                (SELECT COUNT(*)::int FROM ${sc}.buses b WHERE b.group_id = g.id AND b.deleted_at IS NULL) AS buses,
+                (SELECT COUNT(*)::int FROM ${sc}.routes r WHERE r.group_id = g.id) AS routes,
+                (SELECT COUNT(*)::int FROM ${sc}.tickets t WHERE t.bus_id IN (SELECT id FROM ${sc}.buses WHERE group_id = g.id)) AS tickets
+         FROM ${sc}.groups g LEFT JOIN ${sc}.users u ON u.id = g.owner_id
+         WHERE g.approval_status IN ('pending', 'expired')
+         ORDER BY g.approval_status ASC, g.created_at ASC`
+      )
+    const owners = [...((await stagingReady(sequelize)) ? await ownersIn('staging') : []), ...(await ownersIn('public'))]
     const days = APPROVAL_DAYS * 24 * 3600 * 1000
     const rows = await q(
       `SELECT c.id, c.batch_id AS "batchId", c.seq, c.kind, c.summary, c.before, c.created_at AS "createdAt",
@@ -70,7 +75,7 @@ router.get('/', async (req, res) => {
 router.post('/owners/:groupId/approve', async (req, res) => {
   try {
     const r = await approveOwner(req.params.groupId, req.user.id)
-    if (!r.ok) return res.status(404).json({ message: r.message })
+    if (!r.ok) return res.status(400).json({ message: r.message })
     res.json(r)
   } catch (err) {
     console.error('Approve owner error:', err)

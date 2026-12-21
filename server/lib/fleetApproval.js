@@ -15,11 +15,15 @@
  * Tables: groups.approval_status / approved_at / approved_by / expired_at, routes.hidden_at,
  * fleet_change_requests (scripts/migrateFleetApprovals.sql). If the migration hasn't run yet,
  * every fleet counts as approved-without-gate, so nothing breaks.
+ *
+ * New sign-ups live in the temporary `staging` tables (lib/dbContext.js, scripts/migrateStagingSchema.sql)
+ * until approval; approveOwner() moves their rows into the main tables and removes the temporary copy.
  */
 import crypto from 'crypto'
 import jwt from 'jsonwebtoken'
 import { QueryTypes } from 'sequelize'
 import { sequelize, Bus, Schedule, User } from '../models/index.js'
+import { stagingReady } from './dbContext.js'
 
 export const APPROVAL_DAYS = 15
 const DAY = 24 * 3600 * 1000
@@ -48,51 +52,145 @@ export async function markPending(groupId, transaction) {
   }
 }
 
-/** Approve an owner's fleet. Also brings back routes hidden when it expired. */
+// Temporary tables, in the order they are copied (parents first). [table, which ids pick its rows]
+const STAGED = [
+  ['groups', 'id', 'g'],
+  ['users', 'group_id', 'g'],
+  ['routes', 'id', 'routes'],
+  ['route_stops', 'route_id', 'routes'],
+  ['buses', 'id', 'buses'],
+  ['trips', 'id', 'trips'],
+  ['trip_routes', 'schedule_id', 'trips'],
+  ['trip_stop_times', 'trip_id', 'trips'],
+  ['bus_trips', 'bus_id', 'buses'],
+  ['bus_staff', 'bus_id', 'buses'],
+  ['tickets', 'bus_id', 'buses'],
+  ['expenses', 'bus_id', 'buses'],
+  ['shift_summaries', 'bus_id', 'buses'],
+  ['fleet_bank_accounts', 'group_id', 'g'],
+]
+
+async function columnsOf(schema, table, transaction) {
+  const rows = await sequelize.query(
+    'SELECT column_name FROM information_schema.columns WHERE table_schema = :schema AND table_name = :table ORDER BY ordinal_position',
+    { replacements: { schema, table }, type: QueryTypes.SELECT, transaction }
+  )
+  return rows.map((r) => r.column_name)
+}
+
+/**
+ * Approve an owner.
+ * Sign-up in the temporary tables → all its rows are copied into the main tables in one transaction,
+ * then the temporary copy is removed. If anything clashes (e.g. a bus number that is already in Nool),
+ * nothing is moved and the reason is returned.
+ * Older fleets already in the main tables (pending/expired) are just marked approved; hidden routes come back.
+ */
 export async function approveOwner(groupId, reviewerId) {
-  const [g] = await q('SELECT id, approval_status FROM groups WHERE id = :id', { id: groupId })
-  if (!g) return { ok: false, message: 'Fleet not found.' }
+  const staged = (await stagingReady(sequelize))
+    ? (await q('SELECT id FROM staging.groups WHERE id = :id', { id: groupId })).length > 0
+    : false
+  if (!staged) {
+    const [g] = await q('SELECT id FROM groups WHERE id = :id', { id: groupId })
+    if (!g) return { ok: false, message: 'Fleet not found.' }
+  }
+
   const t = await sequelize.transaction()
   try {
+    let moved = null
+    if (staged) {
+      const one = async (sql, rep = {}) => sequelize.query(sql, { replacements: rep, type: QueryTypes.SELECT, transaction: t })
+      const ids = { g: [groupId] }
+      ids.routes = (await one('SELECT id FROM staging.routes WHERE group_id = :g', { g: groupId })).map((r) => r.id)
+      ids.buses = (await one('SELECT id FROM staging.buses WHERE group_id = :g', { g: groupId })).map((r) => r.id)
+      ids.trips = (
+        await one(
+          `SELECT id FROM staging.trips WHERE group_id = :g
+           UNION SELECT schedule_id AS id FROM staging.bus_trips WHERE bus_id IN (SELECT id FROM staging.buses WHERE group_id = :g)`,
+          { g: groupId }
+        )
+      ).map((r) => r.id)
+
+      // clear messages for the clashes we can foresee
+      const clash = await one(
+        'SELECT s.reg_number FROM staging.buses s JOIN public.buses p ON p.reg_number = s.reg_number WHERE s.group_id = :g',
+        { g: groupId }
+      )
+      if (clash.length) {
+        await t.rollback()
+        return {
+          ok: false,
+          message: `Bus ${clash.map((c) => c.reg_number).join(', ')} is already registered in Nool. Ask the owner to correct the registration number in the app, then approve again.`,
+        }
+      }
+
+      moved = {}
+      for (const [table, col, key] of STAGED) {
+        if (!ids[key].length) continue
+        const pub = await columnsOf('public', table, t)
+        const stg = new Set(await columnsOf('staging', table, t))
+        // groups.owner_id and users.group_id point at each other: the owner is linked after users are copied
+        const cols = pub.filter((c) => stg.has(c) && !(table === 'groups' && c === 'owner_id')).map((c) => `"${c}"`).join(', ')
+        const [, meta] = await sequelize.query(
+          `INSERT INTO public."${table}" (${cols}) SELECT ${cols} FROM staging."${table}" WHERE "${col}" IN (:ids)`,
+          { replacements: { ids: ids[key] }, transaction: t }
+        )
+        moved[table] = typeof meta === 'number' ? meta : meta?.rowCount ?? 0
+        if (table === 'users') {
+          await sequelize.query(
+            'UPDATE public.groups p SET owner_id = s.owner_id FROM staging.groups s WHERE p.id = s.id AND s.id = :g',
+            { replacements: { g: groupId }, transaction: t }
+          )
+        }
+      }
+      // the temporary copy is no longer needed: remove it (children first)
+      for (const [table, col, key] of [...STAGED].reverse()) {
+        if (!ids[key].length) continue
+        await sequelize.query(`DELETE FROM staging."${table}" WHERE "${col}" IN (:ids)`, { replacements: { ids: ids[key] }, transaction: t })
+      }
+    }
     await sequelize.query(
-      "UPDATE groups SET approval_status = 'approved', approved_at = NOW(), approved_by = :by, expired_at = NULL WHERE id = :id",
+      "UPDATE public.groups SET approval_status = 'approved', approved_at = NOW(), approved_by = :by, expired_at = NULL WHERE id = :id",
       { replacements: { id: groupId, by: reviewerId || null }, transaction: t }
     )
-    const [, meta] = await sequelize.query(
-      "UPDATE routes SET status = 'active', hidden_at = NULL WHERE group_id = :id AND hidden_at IS NOT NULL",
-      { replacements: { id: groupId }, transaction: t }
-    )
+    // routes hidden when the sign-up expired come back
+    await sequelize.query("UPDATE public.routes SET status = 'active', hidden_at = NULL WHERE group_id = :id AND hidden_at IS NOT NULL", {
+      replacements: { id: groupId },
+      transaction: t,
+    })
     await t.commit()
-    return { ok: true, restoredRoutes: meta?.rowCount || 0 }
+    return { ok: true, moved }
   } catch (e) {
     await t.rollback().catch(() => {})
-    throw e
+    console.error('[approval] approve owner failed:', e.message, e?.parent?.detail || '')
+    return { ok: false, message: `Could not move this owner to the main data: ${String(e?.parent?.detail || e.message).replace(/\.$/, '')}. Nothing was changed.` }
   }
 }
 
-/** Fleets still pending after 15 days → expired, their routes hidden (never deleted). */
+/** Sign-ups still pending after 15 days → expired, their routes hidden (never deleted). */
 export async function expireOldSignups() {
-  try {
-    const rows = await q(
-      `SELECT id FROM groups WHERE approval_status = 'pending' AND created_at < NOW() - INTERVAL '${APPROVAL_DAYS} days'`
-    )
-    for (const { id } of rows) {
-      const t = await sequelize.transaction()
-      try {
-        await sequelize.query("UPDATE groups SET approval_status = 'expired', expired_at = NOW() WHERE id = :id AND approval_status = 'pending'", { replacements: { id }, transaction: t })
-        await sequelize.query(
-          "UPDATE routes SET status = 'inactive', hidden_at = NOW() WHERE group_id = :id AND hidden_at IS NULL AND status = 'active'",
-          { replacements: { id }, transaction: t }
-        )
-        await t.commit()
-        console.log(`[approval] fleet ${id} not approved within ${APPROVAL_DAYS} days – expired, routes hidden`)
-      } catch (e) {
-        await t.rollback().catch(() => {})
-        console.error('[approval] expire failed for', id, e.message)
+  const schemas = ['public']
+  if (await stagingReady(sequelize)) schemas.push('staging')
+  for (const sc of schemas) {
+    try {
+      const rows = await q(`SELECT id FROM ${sc}.groups WHERE approval_status = 'pending' AND created_at < NOW() - INTERVAL '${APPROVAL_DAYS} days'`)
+      for (const { id } of rows) {
+        const t = await sequelize.transaction()
+        try {
+          await sequelize.query(`UPDATE ${sc}.groups SET approval_status = 'expired', expired_at = NOW() WHERE id = :id AND approval_status = 'pending'`, { replacements: { id }, transaction: t })
+          await sequelize.query(`UPDATE ${sc}.routes SET status = 'inactive', hidden_at = NOW() WHERE group_id = :id AND hidden_at IS NULL AND status = 'active'`, {
+            replacements: { id },
+            transaction: t,
+          })
+          await t.commit()
+          console.log(`[approval] fleet ${id} not approved within ${APPROVAL_DAYS} days – paused, routes hidden`)
+        } catch (e) {
+          await t.rollback().catch(() => {})
+          console.error('[approval] expire failed for', id, e.message)
+        }
       }
+    } catch (e) {
+      if (!/approval_status/.test(e.message)) console.error('[approval] expiry check failed:', e.message)
     }
-  } catch (e) {
-    if (!/approval_status/.test(e.message)) console.error('[approval] expiry check failed:', e.message)
   }
 }
 

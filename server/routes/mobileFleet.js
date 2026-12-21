@@ -23,6 +23,7 @@ import { createRouteStops, formatStops, routeInclude } from './routes.js'
 import { similarStops, confidentMatch } from '../lib/stopNames.js'
 import { encryptAccount, cleanAccountNumber, validAccountNumber, cleanIfsc, validIfsc } from '../lib/bankCrypto.js'
 import { approvalOf, mustQueue, queueChange, changesFor } from '../lib/fleetApproval.js'
+import { isStaging, inPublic } from '../lib/dbContext.js'
 
 /**
  * Owner fleet setup from the mobile app — /api/mobile/fleet
@@ -232,6 +233,9 @@ router.post('/buses', withFleet(async (req, res) => {
   if (await Bus.count({ where: { regNumber } })) {
     return res.status(409).json({ message: 'A bus with this registration number already exists.' })
   }
+  if (isStaging() && (await inPublic(() => Bus.unscoped().count({ where: { regNumber } })))) {
+    return res.status(409).json({ message: 'This bus is already registered in Nool. Check the registration number or contact Nool support.' })
+  }
   if (await Bus.unscoped().count({ where: { regNumber } })) {
     return res.status(409).json({ message: 'A deleted bus with this registration number is waiting for Nool to confirm the deletion. Contact Nool support to restore it.' })
   }
@@ -272,6 +276,9 @@ router.patch('/buses/:id', withFleet(async (req, res) => {
     if (reg.length < 4) return res.status(400).json({ message: 'Enter the bus registration number.' })
     if (reg !== bus.regNumber && (await Bus.unscoped().count({ where: { regNumber: reg } }))) {
       return res.status(409).json({ message: 'A bus with this registration number already exists.' })
+    }
+    if (reg !== bus.regNumber && isStaging() && (await inPublic(() => Bus.unscoped().count({ where: { regNumber: reg } })))) {
+      return res.status(409).json({ message: 'This bus is already registered in Nool. Check the registration number or contact Nool support.' })
     }
     bus.regNumber = reg
   }
@@ -380,6 +387,17 @@ router.post('/bank', withFleet(async (req, res) => {
 router.get('/routes/search', withFleet(async (req, res) => {
   const q = String(req.query.q || '').trim()
   if (q.length < 2) return res.json({ routes: [] })
+  // An owner waiting for approval works in the temporary tables: Nool's shared routes are in the main ones
+  if (isStaging()) {
+    const [shared, own] = [await inPublic(() => searchRoutes(req, q)), await searchRoutes(req, q)]
+    const seen = new Set()
+    const out = [...own, ...shared].filter((r) => !seen.has(r.id) && seen.add(r.id))
+    return res.json({ routes: out.slice(0, 30) })
+  }
+  res.json({ routes: await searchRoutes(req, q) })
+}))
+
+async function searchRoutes(req, q) {
   const like = `%${q}%`
 
   const direct = await Stop.findAll({
@@ -441,8 +459,8 @@ router.get('/routes/search', withFleet(async (req, res) => {
     .sort((a, b) => a.rank - b.rank || Number(b.owned) - Number(a.owned) || String(a.name).localeCompare(String(b.name)))
     .slice(0, 30)
     .map(({ rank, ...r }) => r)
-  res.json({ routes: out })
-}))
+  return out
+}
 
 // Stop search across the shared stop database (reuse existing stops before creating new ones)
 router.get('/stops/search', withFleet(async (req, res) => {

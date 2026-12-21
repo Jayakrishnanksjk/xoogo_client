@@ -3,6 +3,7 @@ import { Op, fn, col } from 'sequelize'
 import { QueryTypes } from 'sequelize'
 import { sequelize, Group, User, Bus } from '../models/index.js'
 import { authenticate } from '../middleware/auth.js'
+import { stagingReady } from '../lib/dbContext.js'
 
 /**
  * Website notifications (top-bar bell).
@@ -47,8 +48,36 @@ router.get('/', authenticate, async (req, res) => {
       changes = [] // migration not run yet
     }
 
+    // Owners who signed up and wait for approval (temporary tables)
+    let waiting = []
+    try {
+      if (await stagingReady(sequelize)) {
+        waiting = await sequelize.query(
+          `SELECT g.id, g.name, g.created_at AS at, u.full_name AS "ownerName", u.phone,
+                  (SELECT COUNT(*)::int FROM staging.buses b WHERE b.group_id = g.id) AS buses
+           FROM staging.groups g LEFT JOIN staging.users u ON u.id = g.owner_id
+           WHERE g.created_at >= :since ORDER BY g.created_at DESC LIMIT 40`,
+          { replacements: { since }, type: QueryTypes.SELECT }
+        )
+      }
+    } catch {
+      waiting = []
+    }
+
     res.json({
       items: [
+        ...waiting.map((g) => ({
+          id: `signup-${g.id}`,
+          type: 'owner_signup',
+          pending: true,
+          at: g.at,
+          groupId: g.id,
+          fleetName: g.name,
+          ownerId: null,
+          ownerName: g.ownerName || 'New owner',
+          phone: g.phone || null,
+          buses: g.buses || 0,
+        })),
         ...changes.map((c) => ({
           id: `change-${c.batchId}`,
           type: 'change_request',

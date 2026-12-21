@@ -60,8 +60,9 @@ export default function ApprovalsPage() {
       <div className="p-6 max-w-screen-lg space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-slate-600 max-w-2xl">
-            New owners must be approved within 15 days, or their fleet is paused and its routes hidden (nothing is deleted; approving
-            brings them back). After approval, changes to buses, trips and stops only show in the app once you approve them here.
+            New owners are kept in temporary storage until you approve them; approving moves their fleet, staff and tickets into the
+            live data. Not approved within 15 days: their fleet is paused and its routes hidden (approving later brings them back).
+            After approval, changes to buses, trips and stops only show in the app once you approve them here.
           </p>
           <Button variant="outline" size="sm" onClick={load} disabled={loading}>
             <RefreshCw className={loading ? 'animate-spin' : ''} />
@@ -221,7 +222,7 @@ function OwnerRow({ o, expired, busy, onApprove }) {
       </div>
       <div className="min-w-0 flex-1">
         <div className="font-semibold text-slate-900">
-          {o.ownerId ? (
+          {o.ownerId && !o.temporary ? (
             <Link to={`/users/owners/${o.ownerId}`} className="hover:underline">
               {o.ownerName || 'Owner'}
             </Link>
@@ -233,6 +234,8 @@ function OwnerRow({ o, expired, busy, onApprove }) {
         <div className="text-xs text-slate-500 mt-0.5">
           {o.phone ? `+91 ${o.phone} · ` : ''}signed up {when(o.createdAt)} · {o.buses} bus{o.buses === 1 ? '' : 'es'} · {o.routes} route
           {o.routes === 1 ? '' : 's'}
+          {o.tickets ? ` · ${o.tickets} ticket${o.tickets === 1 ? '' : 's'}` : ''}
+          {o.temporary ? ' · in temporary storage' : ''}
         </div>
         <div className={`text-xs mt-1 flex items-center gap-1 ${expired ? 'text-slate-500' : o.daysLeft <= 3 ? 'text-red-600' : 'text-amber-700'}`}>
           <Clock size={12} />
@@ -241,7 +244,7 @@ function OwnerRow({ o, expired, busy, onApprove }) {
       </div>
       <Button size="sm" onClick={onApprove} disabled={busy}>
         <Check />
-        {expired ? 'Approve and restore' : 'Approve owner'}
+        {expired ? 'Approve and restore' : o.temporary ? 'Approve and move to live data' : 'Approve owner'}
       </Button>
     </div>
   )

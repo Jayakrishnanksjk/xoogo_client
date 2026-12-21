@@ -29,6 +29,8 @@ import fleetApprovalRoutes from './routes/fleetApprovals.js'
 import stopCorrectionRoutes from './routes/stopCorrections.js'
 import notificationRoutes from './routes/notifications.js'
 import teamRoutes from './routes/team.js'
+import { sequelize } from './models/index.js'
+import { installSchemaSwitch, stagingRequests } from './lib/dbContext.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -51,6 +53,10 @@ app.use(cors({
 app.use(morgan('dev'))
 app.use(express.json())
 app.use(express.urlencoded({ extended: true }))
+
+// Owners waiting for approval (and their staff) work in the temporary "staging" tables (lib/dbContext.js)
+installSchemaSwitch(sequelize)
+app.use(stagingRequests(sequelize))
 
 // Serve built frontend
 const distPath = path.resolve(__dirname, '../dist')

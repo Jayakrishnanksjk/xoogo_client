@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken'
 import { Op } from 'sequelize'
 import { sequelize, User, Group, Bus, BusStaff } from '../models/index.js'
 import { markPending } from '../lib/fleetApproval.js'
+import { inPublic, inStaging, inSchema, isStaging, stagingReady } from '../lib/dbContext.js'
 import { authenticate } from '../middleware/auth.js'
 
 /**
@@ -73,8 +74,13 @@ function secret() {
 
 // App sessions last 90 days and are renewed every time the app opens (POST /refresh),
 // so people stay logged in until they log out. Inactive accounts are refused on refresh.
-const signSession = (user) =>
-  jwt.sign({ id: user.id, role: user.role }, secret(), { expiresIn: process.env.MOBILE_SESSION_EXPIRES_IN || '90d' })
+// stg: this account is in the temporary tables (owner not approved yet) – see lib/dbContext.js
+const signSession = (user) => {
+  const stg = user._stg !== undefined ? user._stg : isStaging()
+  return jwt.sign({ id: user.id, role: user.role, ...(stg ? { stg: 1 } : {}) }, secret(), {
+    expiresIn: process.env.MOBILE_SESSION_EXPIRES_IN || '90d',
+  })
+}
 
 const signStep = (phone, purpose) => jwt.sign({ phone, purpose }, secret(), { expiresIn: '15m' })
 
@@ -87,12 +93,31 @@ function readStep(token, purpose) {
   }
 }
 
+// Accounts in the main tables plus accounts of owners still waiting for approval (temporary tables)
 async function accountsForPhone(p10) {
-  return User.findAll({
-    where: { phone: { [Op.in]: phoneVariants(p10) }, status: 'active' },
-    include: [{ model: Group, as: 'group', attributes: ['id', 'name', 'status'] }],
-    order: [['created_at', 'ASC']],
+  const find = () =>
+    User.findAll({
+      where: { phone: { [Op.in]: phoneVariants(p10) }, status: 'active' },
+      include: [{ model: Group, as: 'group', attributes: ['id', 'name', 'status'] }],
+      order: [['created_at', 'ASC']],
+    })
+  const main = await inPublic(find)
+  main.forEach((u) => {
+    u._stg = false
   })
+  if (!(await stagingReady(sequelize))) return main
+  const temp = await inStaging(find)
+  temp.forEach((u) => {
+    u._stg = true
+  })
+  return [...main, ...temp]
+}
+
+// Is this number used by any account (any status), main or temporary?
+async function phoneTaken(p10) {
+  const count = () => User.count({ where: { phone: { [Op.in]: phoneVariants(p10) } } })
+  if ((await inPublic(count)) > 0) return true
+  return (await stagingReady(sequelize)) ? (await inStaging(count)) > 0 : false
 }
 
 const isPlaceholderEmail = (e) => !e || /@mobile\.noolweb\.app$/i.test(String(e))
@@ -117,8 +142,8 @@ function publicUser(user) {
 
 async function completeLogin(user, res) {
   user.last_login_at = new Date()
-  await user.save({ fields: ['last_login_at'] })
-  res.json({ status: 'ok', token: signSession(user), user: publicUser(user) })
+  await inSchema(user._stg !== undefined ? user._stg : isStaging(), () => user.save({ fields: ['last_login_at'] }))
+  res.json({ status: 'ok', token: signSession(user), user: { ...publicUser(user), pendingApproval: Boolean(user._stg ?? isStaging()) } })
 }
 
 const fail = (res, code, message) => res.status(code).json({ message })
@@ -186,14 +211,14 @@ router.post('/register', async (req, res) => {
   const fleetName = String(req.body?.fleetName || '').trim() || `${fullName} Fleet`
   if (fullName.length < 2) return fail(res, 400, 'Please enter your name.')
 
+  // Re-check: the number may have been registered meanwhile
+  if (await phoneTaken(step.phone)) return fail(res, 409, 'This number is already registered. Please log in again.')
+
+  // New owners are saved in the temporary tables until superadmin approves them (lib/dbContext.js)
+  const temp = await stagingReady(sequelize)
+  return inSchema(temp, async () => {
   const t = await sequelize.transaction()
   try {
-    // Re-check: the number may have been registered meanwhile
-    const existing = await User.count({ where: { phone: { [Op.in]: phoneVariants(step.phone) } }, transaction: t })
-    if (existing > 0) {
-      await t.rollback()
-      return fail(res, 409, 'This number is already registered. Please log in again.')
-    }
 
     // The fleet keeps exactly the name the owner typed (fleet names don't have to be unique)
     const groupName = fleetName
@@ -233,12 +258,14 @@ router.post('/register', async (req, res) => {
     const fresh = await User.findByPk(user.id, {
       include: [{ model: Group, as: 'group', attributes: ['id', 'name', 'status'] }],
     })
+    fresh._stg = temp
     return completeLogin(fresh, res)
   } catch (err) {
     await t.rollback().catch(() => {})
     console.error('Mobile register error:', err)
-    fail(res, 500, 'Could not create your account. Please try again.')
+    return fail(res, 500, 'Could not create your account. Please try again.')
   }
+  })
 })
 
 // ── account (signed in) ─────────────────────────────────────
@@ -280,10 +307,16 @@ router.get('/accounts', authenticate, async (req, res) => {
   const p10 = normalizePhone(req.user.phone)
   const list = p10.length === 10 ? await accountsForPhone(p10) : [req.user]
   const ids = list.map((u) => u.id)
-  const [managed, links] = await Promise.all([
-    Bus.findAll({ where: { managedBy: { [Op.in]: ids } }, attributes: ['id', 'regNumber', 'managedBy'], raw: true }),
-    BusStaff.findAll({ where: { userId: { [Op.in]: ids } }, include: [{ model: Bus, as: 'bus', attributes: ['id', 'regNumber'] }] }),
-  ])
+  const busesOf = async () => [
+    await Bus.findAll({ where: { managedBy: { [Op.in]: ids } }, attributes: ['id', 'regNumber', 'managedBy'], raw: true }),
+    await BusStaff.findAll({ where: { userId: { [Op.in]: ids } }, include: [{ model: Bus, as: 'bus', attributes: ['id', 'regNumber'] }] }),
+  ]
+  const [managed, links] = await inPublic(busesOf)
+  if (list.some((u) => u._stg)) {
+    const [m2, l2] = await inStaging(busesOf)
+    managed.push(...m2)
+    links.push(...l2)
+  }
   res.json({
     currentId: req.user.id,
     accounts: list.map((u) => ({
