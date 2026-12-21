@@ -21,4 +21,6 @@ CREATE TABLE IF NOT EXISTS fleet_bank_accounts (
 );
 -- one active bank account per fleet
 CREATE UNIQUE INDEX IF NOT EXISTS fleet_bank_one_active ON fleet_bank_accounts (group_id) WHERE status = 'active';
+-- the app connects as 'xoogo': it must own the table (this script runs as postgres)
+ALTER TABLE fleet_bank_accounts OWNER TO xoogo;
 COMMIT;

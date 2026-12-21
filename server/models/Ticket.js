@@ -83,6 +83,12 @@ const Ticket = sequelize.define('Ticket', {
     allowNull: true,
     field: 'scanned_at',
   },
+  // Same value on every row of one printed ticket (the machine's ticket number + a random part)
+  printRef: {
+    type: DataTypes.STRING(64),
+    allowNull: true,
+    field: 'print_ref',
+  },
 }, {
   tableName: 'tickets',
   timestamps: true,

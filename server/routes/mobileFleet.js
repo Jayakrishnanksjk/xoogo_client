@@ -1010,7 +1010,7 @@ router.get('/dashboard', withFleet(async (req, res) => {
     ? await Promise.all([
         Ticket.findAll({
           where: { busId: { [Op.in]: busIds }, paymentStatus: 'paid', issuedAt: { [Op.between]: [windowStart, end] } },
-          attributes: ['busId', 'tripId', 'fareAmount', 'paymentMethod', 'passengerCount', 'issuedAt'],
+          attributes: ['busId', 'tripId', 'fareAmount', 'paymentMethod', 'passengerCount', 'issuedAt', 'printRef'],
           raw: true,
         }),
         Expense.findAll({
@@ -1026,30 +1026,34 @@ router.get('/dashboard', withFleet(async (req, res) => {
   const perDay = Object.fromEntries(days.map((d) => [d, blank()]))
 
   const totals = blank()
+  // rows of one printed ticket (same printRef, e.g. Full ×2 + Half ×1) count as one ticket
+  const seenPrint = new Set()
   for (const t of tickets) {
     if (!inWindow(period, t.issuedAt)) continue
     const day = istDay(t.issuedAt)
     const amt = num(t.fareAmount)
+    const one = t.printRef ? (seenPrint.has(t.printRef) ? 0 : 1) : 1
+    if (t.printRef) seenPrint.add(t.printRef)
     const pd = perDay[day]
     if (pd) {
       pd.collection += amt
       pd[t.paymentMethod === 'upi' ? 'upi' : 'cash'] += amt
-      pd[t.paymentMethod === 'upi' ? 'upiTickets' : 'cashTickets'] += 1
-      pd.tickets += 1
+      pd[t.paymentMethod === 'upi' ? 'upiTickets' : 'cashTickets'] += one
+      pd.tickets += one
       pd.passengers += t.passengerCount || 1
     }
     if (inPeriod(day)) {
       totals.collection += amt
       totals[t.paymentMethod === 'upi' ? 'upi' : 'cash'] += amt
-      totals[t.paymentMethod === 'upi' ? 'upiTickets' : 'cashTickets'] += 1
-      totals.tickets += 1
+      totals[t.paymentMethod === 'upi' ? 'upiTickets' : 'cashTickets'] += one
+      totals.tickets += one
       totals.passengers += t.passengerCount || 1
       const b = perBus[t.busId]
       b.collection += amt
       b[t.paymentMethod === 'upi' ? 'upi' : 'cash'] += amt
-      b[t.paymentMethod === 'upi' ? 'upiTickets' : 'cashTickets'] += 1
+      b[t.paymentMethod === 'upi' ? 'upiTickets' : 'cashTickets'] += one
       if (t.tripId) b.tripIds.add(t.tripId)
-      b.tickets += 1
+      b.tickets += one
       b.passengers += t.passengerCount || 1
       if (!b.lastTicketAt || new Date(t.issuedAt) > new Date(b.lastTicketAt)) b.lastTicketAt = t.issuedAt
     }
@@ -1166,6 +1170,7 @@ router.get('/buses/:id/tickets', withFleet(async (req, res) => {
       toStopId: t.toStopId,
       issuedById: t.issuedBy,
       ticketCode: t.ticketCode,
+      printRef: t.printRef || null,
       from: t.fromStop?.name || '—',
       to: t.toStop?.name || '—',
       passengerType: t.passengerType,

@@ -19,6 +19,7 @@ router.post('/', authenticate, async (req, res) => {
       paymentMethod,
       paymentStatus,
       upiTxnRef,
+      printRef,
     } = req.body
 
     if (!tripId || !busId || !fromStopId || !toStopId || fareAmount == null) {
@@ -39,6 +40,7 @@ router.post('/', authenticate, async (req, res) => {
       paymentMethod: paymentMethod || 'cash',
       paymentStatus: paymentStatus || 'paid',
       upiTxnRef: upiTxnRef || null,
+      printRef: printRef ? String(printRef).slice(0, 64) : null,
       issuedBy: req.user.id,
       issuedAt: new Date(),
     })

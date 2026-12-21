@@ -30,4 +30,8 @@ CREATE TABLE IF NOT EXISTS stop_not_duplicates (
   PRIMARY KEY (stop_a, stop_b)
 );
 
+-- the app connects as 'xoogo': it must own the new tables (this script runs as postgres)
+ALTER TABLE stop_merges OWNER TO xoogo;
+ALTER TABLE stop_not_duplicates OWNER TO xoogo;
+
 COMMIT;
