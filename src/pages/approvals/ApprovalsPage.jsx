@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import AppLayout from '@/components/layout/AppLayout'
 import { approvalsApi } from '@/api'
 import { Button, EmptyState, Modal } from '@/components/ui'
-import { ClipboardCheck, Check, X, UserCheck, AlertTriangle, RefreshCw, Clock } from 'lucide-react'
+import { ClipboardCheck, Check, X, UserCheck, AlertTriangle, RefreshCw, Clock, Info } from 'lucide-react'
 
 const when = (d) =>
   d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'
@@ -57,9 +57,12 @@ export default function ApprovalsPage() {
 
   return (
     <AppLayout title="Approvals" subtitle="New owners and fleet changes from the mobile app">
-      <div className="p-6 max-w-screen-lg space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-slate-600 max-w-2xl">
+      <div className="p-6 max-w-screen-xl space-y-5">
+        <div className="bg-white rounded-xl shadow-card border border-slate-100 px-5 py-4 flex flex-wrap items-center gap-4">
+          <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+            <Info size={18} />
+          </div>
+          <p className="flex-1 min-w-[260px] text-sm text-slate-600 leading-relaxed">
             New owners are kept in temporary storage until you approve them; approving moves their fleet, staff and tickets into the
             live data. Not approved within 15 days: their fleet is paused and its routes hidden (approving later brings them back).
             After approval, changes to buses, trips and stops only show in the app once you approve them here.
@@ -81,7 +84,7 @@ export default function ApprovalsPage() {
         )}
 
         {nothing ? (
-          <div className="bg-white border border-slate-200/70 rounded-xl shadow-card">
+          <div className="bg-white border border-slate-100 rounded-xl shadow-card">
             <EmptyState icon={ClipboardCheck} title="Nothing to approve" description="New owners and their changes from the app appear here." />
           </div>
         ) : null}

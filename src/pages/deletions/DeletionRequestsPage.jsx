@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import AppLayout from '@/components/layout/AppLayout'
 import { deletionRequestsApi } from '@/api'
 import { Button, EmptyState, Modal } from '@/components/ui'
-import { Trash2, RotateCcw, Bus, Route as RouteIcon, AlertTriangle, RefreshCw } from 'lucide-react'
+import { Trash2, RotateCcw, Bus, Route as RouteIcon, AlertTriangle, RefreshCw, Info } from 'lucide-react'
 
 const when = (d) =>
   d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'
@@ -63,16 +63,28 @@ export default function DeletionRequestsPage() {
 
   return (
     <AppLayout title="Deletion requests" subtitle="Buses and trips that owners deleted in the mobile app">
-      <div className="p-6 max-w-screen-lg space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-slate-600 max-w-2xl">
-            These are hidden in the app and on the website. <b>Restore</b> puts it back for the owner.{' '}
-            <b>Confirm delete</b> removes it for good, together with its records.
+      <div className="p-6 max-w-screen-xl space-y-5">
+        <div className="bg-white rounded-xl shadow-card border border-slate-100 px-5 py-4 flex flex-wrap items-center gap-4">
+          <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+            <Info size={18} />
+          </div>
+          <p className="flex-1 min-w-[260px] text-sm text-slate-600 leading-relaxed">
+            These are hidden in the app and on the website. <span className="font-semibold text-slate-800">Restore</span> puts it back
+            for the owner. <span className="font-semibold text-slate-800">Confirm delete</span> removes it for good, together with its
+            records.
           </p>
-          <Button variant="outline" size="sm" onClick={load} disabled={loading}>
-            <RefreshCw className={loading ? 'animate-spin' : ''} />
-            Refresh
-          </Button>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600">
+              <Bus size={13} /> {data.buses.length} bus{data.buses.length === 1 ? '' : 'es'}
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600">
+              <RouteIcon size={13} /> {data.trips.length} trip{data.trips.length === 1 ? '' : 's'}
+            </span>
+            <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+              <RefreshCw className={loading ? 'animate-spin' : ''} />
+              Refresh
+            </Button>
+          </div>
         </div>
 
         {error && (
@@ -83,7 +95,7 @@ export default function DeletionRequestsPage() {
         )}
 
         {!loading && total === 0 && !error ? (
-          <div className="bg-white border border-slate-200/70 rounded-xl shadow-card">
+          <div className="bg-white border border-slate-100 rounded-xl shadow-card">
             <EmptyState icon={Trash2} title="No deletion requests" description="When an owner deletes a bus or trip in the app, it appears here." />
           </div>
         ) : null}
